@@ -297,7 +297,11 @@ def test_inventory_all_contact_sends_and_internal_transports(m):
     assert len(contact) == 7
     assert set(direct) == {"_send_contact_email", "send_agent_reminder_digest", "send_phase2_daily_summary",
                            "_send_bulk_assignment_digest", "_send_speed_to_lead_agent_alert",
-                           "reassign_to_peter", "_handle_human_reply"}
+                           "reassign_to_peter", "_handle_human_reply",
+                           # Speed-to-lead 30/60 emails (2026-12-03): internal,
+                           # to the agent holding the lead, team lead CC'd.
+                           "_send_speed_to_lead_warning_email",
+                           "_send_speed_to_lead_reassigned_email"}
     source = inspect.getsource(m.create_app)
     assert "(person, payload.data)" in source
 

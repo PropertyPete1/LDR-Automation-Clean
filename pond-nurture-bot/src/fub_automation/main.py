@@ -165,6 +165,11 @@ class Rules:
     new_lead_warning_enabled: bool
     new_lead_reassignment_enabled: bool
     new_lead_timer_mode: str
+    # Team lead (owner's rule, 2026-12-03): the owner hands leads to the team
+    # lead, who keeps them or hands them to an agent. Her hand-offs arm the
+    # 30/60 clock, missed leads return to her, and she is CC'd on the emails.
+    team_lead_name: str
+    team_lead_user_id: Optional[int]
     business_hours_start: str
     business_hours_end: str
     business_hours_days: List[int]
@@ -293,6 +298,9 @@ class Rules:
             new_lead_warning_enabled=bool(data.get("new_lead_warning_enabled", True)),
             new_lead_reassignment_enabled=bool(data.get("new_lead_reassignment_enabled", True)),
             new_lead_timer_mode=data.get("new_lead_timer_mode", "business_hours"),
+            team_lead_name=str(data.get("team_lead_name") or "").strip(),
+            team_lead_user_id=(int(data["team_lead_user_id"])
+                               if data.get("team_lead_user_id") not in (None, "") else None),
             business_hours_start=data.get("business_hours_start", "10:00"),
             business_hours_end=data.get("business_hours_end", "18:00"),
             business_hours_days=[int(day) for day in data.get("business_hours_days", [0, 1, 2, 3, 4, 5, 6])],
@@ -2455,6 +2463,8 @@ class RuleEngine:
         self.sms = None  # SMS intentionally disabled by owner; email-only automation.
         self.market = MarketContextProvider()
         self._user_cache_by_id: Optional[Dict[int, dict]] = None
+        self._team_lead_resolved = False
+        self._team_lead_user: Optional[dict] = None
         # The mailbox bridge (mailbox.py): reads a lead's reply out of the
         # sending mailbox when FUB hides its content. Off, and says why,
         # without credentials or a reachable host — never a crash.
@@ -5522,6 +5532,85 @@ class RuleEngine:
             self._user_cache_by_id = {int(u["id"]): u for u in self.fub.users() if u.get("id") is not None}
         return self._user_cache_by_id
 
+    # ── Team lead (owner's rule, 2026-12-03) ─────────────────────────────────
+    # The owner hands a lead to the team lead; she keeps it or hands it to one
+    # of her agents. Her hand-offs arm the 30/60 clock, an agent's missed lead
+    # returns to her, and she is CC'd on the timer emails.
+
+    def team_lead_user(self) -> Optional[dict]:
+        """The team lead's FUB user record (with "id"), or None.
+
+        rules.team_lead_user_id pins her when set. Otherwise she is the ONE
+        active, non-excluded, non-owner user whose name starts with
+        rules.team_lead_name. Zero or several matches resolve to None, every
+        team-lead rule then falls back to the owner, and the miss is logged as
+        an ERROR once per run so it cannot pass silently.
+        """
+        if self._team_lead_resolved:
+            return self._team_lead_user
+        self._team_lead_resolved = True
+        wanted_id = self.rules.team_lead_user_id
+        wanted_name = (self.rules.team_lead_name or "").strip().lower()
+        if wanted_id is None and not wanted_name:
+            return None
+        owner_id = int(self.rules.peter_user_id) if self.rules.peter_user_id is not None else None
+        excluded = set(getattr(self.rules, "excluded_user_ids", []))
+        try:
+            users = self.user_cache_by_id()
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.error("Team lead: could not read the FUB users (%s); the "
+                         "speed-to-lead team-lead rules fall back to the owner "
+                         "for this run.", exc)
+            return None
+        matches: List[dict] = []
+        for uid, user in users.items():
+            uid = int(uid)
+            if uid == owner_id or uid in excluded:
+                continue
+            if wanted_id is not None:
+                if uid == int(wanted_id):
+                    matches.append({**user, "id": uid})
+                continue
+            if user.get("status") not in (None, "", "Active"):
+                continue
+            name = str(user.get("name") or "").strip().lower()
+            if name == wanted_name or name.startswith(wanted_name + " "):
+                matches.append({**user, "id": uid})
+        if len(matches) == 1:
+            self._team_lead_user = matches[0]
+            LOGGER.info("Team lead resolved: FUB user %s.", matches[0]["id"])
+            return self._team_lead_user
+        LOGGER.error("Team lead NOT resolved (%s FUB users match the configured "
+                     "team lead): hand-offs by her will not start a clock, missed "
+                     "leads return to the owner and nobody is CC'd. Set "
+                     "team_lead_user_id in rules.yaml.", len(matches))
+        return None
+
+    def team_lead_user_ids(self) -> List[int]:
+        lead = self.team_lead_user()
+        return [int(lead["id"])] if lead else []
+
+    def speed_to_lead_fallback(self, assigned_user_id: Optional[int]) -> Tuple[Optional[int], str, bool]:
+        """Where a lead goes when its holder misses the 60-minute line:
+        (user id, display name, is_team_lead). An agent's miss returns to the
+        team lead; the team lead's own miss, or any miss while no team lead
+        resolves, returns to the owner."""
+        lead = self.team_lead_user()
+        if lead and assigned_user_id is not None and int(assigned_user_id) != int(lead["id"]):
+            return int(lead["id"]), str(lead.get("name") or self.rules.team_lead_name), True
+        owner_id = int(self.rules.peter_user_id) if self.rules.peter_user_id is not None else None
+        return owner_id, self.rules.peter_name, False
+
+    def speed_to_lead_cc(self, assigned_user_id: Optional[int]) -> List[str]:
+        """CC on the timer emails: the team lead, unless she is the one on
+        the clock (then nobody is CC'd on the warning)."""
+        lead = self.team_lead_user()
+        if not lead or not lead.get("email"):
+            return []
+        if assigned_user_id is not None and int(assigned_user_id) == int(lead["id"]):
+            return []
+        return [str(lead["email"])]
+
     # How far back an unanswered reply stays on the daily NEEDS A REPLY list.
     # Matches the retro-repair window: nothing older can have a backfilled row.
     NEEDS_REPLY_BACKLOG_DAYS = 14
@@ -6367,6 +6456,12 @@ class RuleEngine:
                 self.db.log("new_lead_timer", "canceled_touched", person_id)
                 continue
             if self.rules.new_lead_reassignment_enabled and age_min >= self.rules.new_lead_reassign_minutes:
+                # Where the lead goes (owner's rule, 2026-12-03): an agent's
+                # miss returns to the team lead to hand out again; the team
+                # lead's own miss (or no team lead resolved) returns to the owner.
+                holder_r = person.get("assignedUserId") or timer.get("assigned_user_id")
+                holder_r = int(holder_r) if holder_r else None
+                target_id, target_name, to_team_lead = self.speed_to_lead_fallback(holder_r)
                 # If the warning was never sent, send it now before reassigning
                 # so the agent knows why the lead was taken back
                 if self.rules.new_lead_warning_enabled and not timer.get("warned_at"):
@@ -6382,7 +6477,7 @@ class RuleEngine:
                         f"{mention_r}🚨 **SPEED-TO-LEAD: LEAD BEING REASSIGNED** 🚨\n\n"
                         f"This new lead was assigned to you but no first touch was detected after "
                         f"**{self.rules.new_lead_reassign_minutes} business minutes**.\n\n"
-                        f"⚠️ This lead has been automatically returned to {self.rules.peter_name} for reassignment."
+                        f"⚠️ This lead has been automatically returned to {target_name} for reassignment."
                     )
                     try:
                         self.fub.add_note(person_id, "Automation: speed-to-lead reassignment", late_warning)
@@ -6390,23 +6485,40 @@ class RuleEngine:
                         self.db.log("new_lead_warning", "created_at_reassignment", person_id, {"agent_name": agent_name_r})
                     except Exception as warn_exc:
                         LOGGER.warning("Failed to add late warning note for person %s: %s", person_id, warn_exc)
-                self.reassign_to_peter(person)
+                if to_team_lead and target_id is not None:
+                    self.reassign_to_team_lead(person, target_id, target_name)
+                else:
+                    self.reassign_to_peter(person)
+                    # The owner got the email above; the holder who missed it
+                    # (the team lead, on her own clock) is told as well.
+                    self._send_speed_to_lead_reassigned_email(
+                        person, holder_r, self.rules.peter_name, cc=[])
                 self.db.mark_reassigned(person_id)
+                if to_team_lead and target_id is not None:
+                    # Nothing sits untouched: the returned lead starts a fresh
+                    # clock for the team lead, who must contact it or hand it
+                    # to another agent. (The scan skips this move as our own.)
+                    self.db.add_new_lead_timer(person_id, target_id,
+                                               touch_anchor_at=now.isoformat())
+                    self.db.log("new_lead_timer", "started_returned_to_team_lead", person_id, {
+                        "assignedUserId": target_id, "missed_by_user_id": holder_r})
                 continue
             if self.rules.new_lead_warning_enabled and age_min >= self.rules.new_lead_warning_minutes and not timer.get("warned_at"):
                 assigned_user_id = person.get("assignedUserId") or timer.get("assigned_user_id")
                 agent_name = ""
+                _, fallback_name, _ = self.speed_to_lead_fallback(
+                    int(assigned_user_id) if assigned_user_id else None)
                 if assigned_user_id:
                     assigned_user_id = int(assigned_user_id)
                     users_map = self.user_cache_by_id()
                     agent_user = users_map.get(assigned_user_id)
                     if agent_user:
                         agent_name = agent_user.get("name") or ""
-                    
+
                     self.fub.create_task(
                         person_id,
                         assigned_user_id,
-                        f"URGENT: touch this new lead within {self.rules.new_lead_warning_minutes} business-time minutes or it will be reassigned to {self.rules.peter_name}",
+                        f"URGENT: touch this new lead within {self.rules.new_lead_warning_minutes} business-time minutes or it will be reassigned to {fallback_name}",
                         task_type="Call",
                         due_minutes=1,
                     )
@@ -6418,12 +6530,16 @@ class RuleEngine:
                     f"This new lead was assigned to you, but no first touch (call, text, or email) has been detected after **{self.rules.new_lead_warning_minutes} business minutes**.\n\n"
                     f"⚠️ **Action Required**: Please contact this lead immediately!\n"
                     f"⏰ **Fallback Reassignment**: If no contact is logged within the next **{self.rules.new_lead_reassign_minutes - self.rules.new_lead_warning_minutes} minutes**, "
-                    f"this lead will be automatically returned to {self.rules.peter_name} for reassignment."
+                    f"this lead will be automatically returned to {fallback_name} for reassignment."
                 )
-                
+
                 self.fub.add_note(person_id, "Automation: speed-to-lead warning", warning_body)
                 self.db.mark_warned(person_id)
                 self.db.log("new_lead_warning", "created", person_id, {"agent_name": agent_name, "assigned_user_id": assigned_user_id})
+                # FUB's own notification for the note/task is not relied on:
+                # the holder also gets a real email, with the team lead CC'd.
+                self._send_speed_to_lead_warning_email(
+                    person, assigned_user_id if assigned_user_id else None, fallback_name)
 
     def scan_untouched_assignments(self) -> None:
         """Assignment safety net: flag agent-assigned, non-pond leads with zero
@@ -6687,7 +6803,8 @@ class RuleEngine:
             return AssignerVerdict(ASSIGNER_UNKNOWN, "person_unreadable", None, {})
         return resolve_assigner(
             person, int(self.rules.peter_user_id or 2), since=since,
-            automation_edits=automation_write_times(own_writes, int(person.get("id") or 0)))
+            automation_edits=automation_write_times(own_writes, int(person.get("id") or 0)),
+            team_lead_user_ids=self.team_lead_user_ids())
 
     def scan_assignment_changes(self) -> None:
         """Option A from the Aug 9 investigation: timers for REASSIGNED leads.
@@ -6814,8 +6931,11 @@ class RuleEngine:
                     reason = "excluded_agent"
                 elif self.is_excluded(stub, portal_exclusion=False):
                     reason = "excluded_stage_or_tag"
-                elif person_id in active_timer_people:
-                    reason = "timer_already_active"
+                # A lead that already has a clock running is NOT skipped any
+                # more (owner's rule, 2026-12-03): the owner gives a lead to the
+                # team lead, and when she hands it to an agent that agent must
+                # get a FRESH 30/60, not the remainder of hers. The gate below
+                # still decides; the running clock is replaced only when it arms.
                 if reason:
                     self.db.log("assignment_change", "skipped", person_id, {
                         "reason": reason, "new_assigned_user_id": assigned})
@@ -6896,11 +7016,19 @@ class RuleEngine:
         users = self.user_cache_by_id()
         for stub, assigned in to_arm:
             person_id = int(stub["id"])
+            handed_off = person_id in active_timer_people
+            if handed_off:
+                # The previous holder's clock ends with the hand-off; the new
+                # holder's starts now.
+                self.db.cancel_timer(person_id)
+                self.db.log("new_lead_timer", "canceled_handed_off", person_id, {
+                    "new_assigned_user_id": assigned})
             self.db.add_new_lead_timer(person_id, assigned,
                                        touch_anchor_at=prev_observation.isoformat())
             self.db.log("new_lead_timer", "started_assignment_change", person_id, {
                 "assignedUserId": assigned,
                 "bulk": bulk,
+                "handed_off": handed_off,
             })
             LOGGER.info("Assignment change: timer armed for lead %s (agent %s)%s",
                         person_id, assigned, " [bulk]" if bulk else "")
@@ -7183,6 +7311,192 @@ class RuleEngine:
             )
         except Exception as mail_exc:
             LOGGER.warning("Failed to send reassignment email to Peter for lead %s: %s", person_id, mail_exc)
+
+    # ── Speed-to-lead emails and the team-lead return (owner's rule, 2026-12-03) ──
+    # FUB's own notifications for the warning note/task were not reaching
+    # agents, so the 30-minute warning and the 60-minute reassignment are sent
+    # as real emails to the holder, with the team lead CC'd.
+
+    @staticmethod
+    def _clock_label(value: str) -> str:
+        """'19:00' -> '7pm', '10:30' -> '10:30am'."""
+        try:
+            parsed = dt.time.fromisoformat(value)
+        except ValueError:
+            return value
+        hour12 = parsed.hour % 12 or 12
+        suffix = "am" if parsed.hour < 12 else "pm"
+        return f"{hour12}{suffix}" if parsed.minute == 0 else f"{hour12}:{parsed.minute:02d}{suffix}"
+
+    def _speed_to_lead_lead_card(self, person: dict) -> Dict[str, str]:
+        person_id = int(person["id"])
+        lead_name = f"{person.get('firstName', '')} {person.get('lastName', '')}".strip() or f"Lead #{person_id}"
+        lead_phone = ""
+        for ph in person.get("phones") or []:
+            if isinstance(ph, dict):
+                lead_phone = ph.get("value") or ph.get("number") or ""
+            elif isinstance(ph, str):
+                lead_phone = ph
+            if lead_phone:
+                break
+        digits = "".join(ch for ch in str(lead_phone) if ch.isdigit() or ch == "+")
+        return {
+            "name": lead_name,
+            "phone": lead_phone or "(no phone on file)",
+            "tel": f"tel:{digits}" if digits else "",
+            "source": display_source(person),
+            "link": f"https://www.followupboss.com/2/people/view/{person_id}",
+        }
+
+    def _speed_to_lead_recipient(self, user_id: Optional[int]) -> Tuple[Optional[str], str]:
+        """(email, first name) of a FUB user, or (None, 'there')."""
+        if user_id is None:
+            return None, "there"
+        user = self.user_cache_by_id().get(int(user_id)) or {}
+        name = str(user.get("name") or "").strip()
+        return (user.get("email") or None), (name.split()[0] if name else "there")
+
+    def _speed_to_lead_card_html(self, card: Dict[str, str]) -> str:
+        buttons = ""
+        if card["tel"]:
+            buttons += (
+                f"<a href='{card['tel']}' style='display:inline-block;padding:12px 24px;margin-right:8px;"
+                f"background:#22c55e;color:white;text-decoration:none;border-radius:8px;font-weight:bold;"
+                f"font-size:16px;'>Call {html.escape(card['name'].split()[0])}</a>")
+        buttons += (
+            f"<a href='{card['link']}' style='display:inline-block;padding:12px 24px;background:#111827;"
+            f"color:white;text-decoration:none;border-radius:8px;font-weight:bold;font-size:16px;'>"
+            f"Open in Follow Up Boss</a>")
+        return (
+            f"<table style='border-collapse:collapse;margin:16px 0;'>"
+            f"<tr><td style='padding:4px 12px;font-weight:bold;'>Name:</td><td style='padding:4px 12px;'>{html.escape(card['name'])}</td></tr>"
+            f"<tr><td style='padding:4px 12px;font-weight:bold;'>Phone:</td><td style='padding:4px 12px;'>{html.escape(card['phone'])}</td></tr>"
+            f"<tr><td style='padding:4px 12px;font-weight:bold;'>Source:</td><td style='padding:4px 12px;'>{html.escape(card['source'])}</td></tr>"
+            f"</table><p style='margin:20px 0;'>{buttons}</p>")
+
+    def _send_speed_to_lead_warning_email(self, person: dict, assigned_user_id: Optional[int],
+                                          fallback_name: str) -> None:
+        """The 30-minute warning, as an email to the holder (team lead CC'd)."""
+        person_id = int(person["id"])
+        try:
+            to_email, first = self._speed_to_lead_recipient(assigned_user_id)
+            if not to_email:
+                self.db.log("new_lead_warning_email", "skipped_no_email", person_id,
+                            {"assigned_user_id": assigned_user_id})
+                LOGGER.error("Speed-to-lead warning email NOT sent for lead %s: the "
+                             "holder (user %s) has no email in FUB.", person_id, assigned_user_id)
+                return
+            card = self._speed_to_lead_lead_card(person)
+            warn = self.rules.new_lead_warning_minutes
+            left = max(0, self.rules.new_lead_reassign_minutes - warn)
+            hours = (f"{self._clock_label(self.rules.business_hours_start)} to "
+                     f"{self._clock_label(self.rules.business_hours_end)} Central")
+            cc = self.speed_to_lead_cc(assigned_user_id)
+            subject = f"⚠️ {warn} MIN WARNING: contact {card['name']} now or lose the lead"
+            plain = (
+                f"Hi {first},\n\n"
+                f"{card['name']} was assigned to you {warn} minutes ago and no call, text or email "
+                f"is logged in Follow Up Boss.\n\n"
+                f"Contact this lead now. If nothing is logged in the next {left} minutes, "
+                f"the lead will be reassigned to {fallback_name}.\n\n"
+                f"Name: {card['name']}\nPhone: {card['phone']}\nSource: {card['source']}\n"
+                f"Open in Follow Up Boss: {card['link']}\n\n"
+                f"A logged call, text or email stops the clock. A note that only says "
+                f"\"got it\" does not. The clock runs {hours}."
+            )
+            html_body = (
+                f"<h2>⚠️ {warn}-Minute Warning</h2>"
+                f"<p>Hi {html.escape(first)},</p>"
+                f"<p><strong>{html.escape(card['name'])}</strong> was assigned to you {warn} minutes ago "
+                f"and no call, text or email is logged in Follow Up Boss.</p>"
+                f"<p><strong>Contact this lead now.</strong> If nothing is logged in the next "
+                f"<strong>{left} minutes</strong>, the lead will be reassigned to "
+                f"{html.escape(fallback_name)}.</p>"
+                f"{self._speed_to_lead_card_html(card)}"
+                f"<p style='color:#666;font-size:12px;'>A logged call, text or email stops the clock. "
+                f"A note that only says \"got it\" does not. The clock runs {hours}.</p>"
+            )
+            self.email.send(to_email, subject, plain, from_email=self.rules.owner_email,
+                            cc=cc, html_body=html_body)
+            self.db.log("new_lead_warning_email",
+                        "dry_run_sent" if self.settings.dry_run else "sent", person_id,
+                        {"assigned_user_id": assigned_user_id, "cc_count": len(cc)})
+            LOGGER.info("Speed-to-lead warning email sent for lead %s (cc %s).", person_id, len(cc))
+        except Exception as exc:  # noqa: BLE001
+            self.db.log("new_lead_warning_email", "error", person_id, {"error": str(exc)[:200]})
+            LOGGER.error("Speed-to-lead warning email FAILED for lead %s: %s", person_id, exc)
+
+    def _send_speed_to_lead_reassigned_email(self, person: dict, missed_by_user_id: Optional[int],
+                                             new_owner_name: str, cc: List[str],
+                                             clock_restarted: bool = False) -> None:
+        """The 60-minute notice, as an email to the holder who missed the lead
+        (the new owner CC'd when `cc` carries them)."""
+        person_id = int(person["id"])
+        try:
+            to_email, first = self._speed_to_lead_recipient(missed_by_user_id)
+            if not to_email:
+                self.db.log("new_lead_reassigned_email", "skipped_no_email", person_id,
+                            {"missed_by_user_id": missed_by_user_id})
+                LOGGER.error("Speed-to-lead reassigned email NOT sent for lead %s: the "
+                             "holder (user %s) has no email in FUB.", person_id, missed_by_user_id)
+                return
+            card = self._speed_to_lead_lead_card(person)
+            limit = self.rules.new_lead_reassign_minutes
+            owner_first = new_owner_name.split()[0] if new_owner_name.split() else new_owner_name
+            subject = f"\U0001f6ab LEAD REASSIGNED: {card['name']} (no contact in {limit} minutes)"
+            plain = (
+                f"Hi {first},\n\n"
+                f"{card['name']} has been reassigned to {new_owner_name} because no call, text or "
+                f"email was logged in Follow Up Boss within {limit} minutes of it being assigned to you.\n\n"
+                f"If you did reach this lead, tell {owner_first} what was said.\n\n"
+                f"Name: {card['name']}\nPhone: {card['phone']}\nSource: {card['source']}\n"
+                f"Open in Follow Up Boss: {card['link']}"
+            )
+            html_body = (
+                f"<h2>\U0001f6ab Lead Reassigned</h2>"
+                f"<p>Hi {html.escape(first)},</p>"
+                f"<p><strong>{html.escape(card['name'])}</strong> has been reassigned to "
+                f"<strong>{html.escape(new_owner_name)}</strong> because no call, text or email was logged "
+                f"in Follow Up Boss within <strong>{limit} minutes</strong> of it being assigned to you.</p>"
+                f"<p>If you did reach this lead, tell {html.escape(owner_first)} what was said.</p>"
+                f"{self._speed_to_lead_card_html(card)}"
+            )
+            if clock_restarted:
+                restart = (f"{owner_first}: this lead is back with you. Contact it or hand it to "
+                           f"another agent. The {self.rules.new_lead_warning_minutes}/{limit}-minute "
+                           f"clock has restarted for you.")
+                plain += f"\n\n{restart}"
+                html_body += f"<p><strong>{html.escape(restart)}</strong></p>"
+            self.email.send(to_email, subject, plain, from_email=self.rules.owner_email,
+                            cc=cc, html_body=html_body)
+            self.db.log("new_lead_reassigned_email",
+                        "dry_run_sent" if self.settings.dry_run else "sent", person_id,
+                        {"missed_by_user_id": missed_by_user_id, "cc_count": len(cc)})
+            LOGGER.info("Speed-to-lead reassigned email sent for lead %s (cc %s).", person_id, len(cc))
+        except Exception as exc:  # noqa: BLE001
+            self.db.log("new_lead_reassigned_email", "error", person_id, {"error": str(exc)[:200]})
+            LOGGER.error("Speed-to-lead reassigned email FAILED for lead %s: %s", person_id, exc)
+
+    def reassign_to_team_lead(self, person: dict, team_lead_id: int, team_lead_name: str) -> None:
+        """An agent missed the 60-minute line: the lead returns to the team
+        lead, who hands it to another agent. The agent is emailed with the
+        team lead CC'd. Audited under the same action as the owner return, so
+        the assignment scan reads the move as the automation's own."""
+        person_id = int(person["id"])
+        prev_agent_id = person.get("assignedUserId")
+        prev_agent_id = int(prev_agent_id) if prev_agent_id else None
+        payload = {"assignedUserId": int(team_lead_id)}
+        self.fub.update_person(person_id, payload)
+        self.fub.update_person(person_id, {"tags": ["auto-reassigned-speed-to-lead"]}, merge_tags=True)
+        self.fub.add_note(
+            person_id, "Automation: reassigned for no first touch",
+            f"No assigned-agent touch detected within {self.rules.new_lead_reassign_minutes} "
+            f"business-time minutes. Lead reassigned to {team_lead_name}.")
+        self.db.log("new_lead_reassigned", "completed", person_id,
+                    {**payload, "to": "team_lead", "missed_by_user_id": prev_agent_id})
+        self._send_speed_to_lead_reassigned_email(
+            person, prev_agent_id, team_lead_name,
+            cc=self.speed_to_lead_cc(prev_agent_id), clock_restarted=True)
 
     def is_excluded(self, person: dict, *, portal_exclusion: bool = True) -> bool:
         if portal_exclusion and has_portal_provenance(person):

@@ -52,7 +52,11 @@ SHARED_DB_WORKFLOWS = {
     # minutes over a ~1,050-lead watch list, and the timeout must leave room
     # for a slow FUB day plus the telemetry publish and state push after it.
     "reply-detection.yml": {"timeout": 20, "cron": "*/10 * * * *"},
-    "speed-to-lead.yml": {"timeout": 10, "cron": "*/5 * * * *"},
+    # 30 since 2026-12-03: each run now sleeps until ~5 minutes after it started
+    # (20 outside business hours) and then queues the next run itself, because
+    # GitHub fired the */5 cron only 1-4 times a day. The sleep comes AFTER the
+    # state push and the group is speed-to-lead's alone, so nothing else waits.
+    "speed-to-lead.yml": {"timeout": 30, "cron": "*/5 * * * *"},
     "nightly-health.yml": {"timeout": 20, "cron": "0 9 * * *"},
     "weekly-digest.yml": {"timeout": 10, "cron": "0 13 * * 1"},
     "backfill-reengagement.yml": {"timeout": 30, "cron": None},
@@ -589,8 +593,28 @@ def test_speed_to_leads_cadence_is_untouched():
     """
     wf = _workflow("speed-to-lead.yml")
     assert _triggers(wf)["schedule"] == [{"cron": "*/5 * * * *"}]
-    assert wf["jobs"]["speed-to-lead"]["timeout-minutes"] == 10
-    assert wf["concurrency"]["cancel-in-progress"] is True
+    assert wf["jobs"]["speed-to-lead"]["timeout-minutes"] == 30
+    # Queue, never cancel (2026-12-03): the chain below means a cron tick can
+    # land while a run is mid-write; cancelling it would drop the state push.
+    assert wf["concurrency"]["cancel-in-progress"] is False
+
+
+def test_speed_to_lead_queues_its_own_next_run_after_the_state_push():
+    """GitHub's */5 cron fired only 1-4 times a day, so the 30/60-minute timers
+    were checked hours late. Each run queues the next via workflow_dispatch, as
+    its LAST step (after the state push), and only from main."""
+    wf = _workflow("speed-to-lead.yml")
+    assert "workflow_dispatch" in _triggers(wf)
+    assert wf["permissions"]["actions"] == "write"
+    assert wf["permissions"]["contents"] == "write"
+    steps = wf["jobs"]["speed-to-lead"]["steps"]
+    names = [st.get("name", "") for st in steps]
+    chain = names.index("Queue next run (~5 min cadence)")
+    assert chain == len(steps) - 1, "the chain must be the last step"
+    assert names.index("Push state DB") < chain
+    step = steps[chain]
+    assert "gh workflow run speed-to-lead.yml" in step["run"]
+    assert "!cancelled()" in step["if"] and "refs/heads/main" in step["if"]
 
 
 def test_reply_detection_queues_rather_than_cancels_itself():

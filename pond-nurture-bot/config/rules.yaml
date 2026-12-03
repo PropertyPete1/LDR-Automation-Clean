@@ -203,9 +203,24 @@ new_lead_reassign_minutes: 60
 new_lead_reassign_to_user_id: 2
 new_lead_reassign_to_name: "Peter Allen"
 new_lead_timer_mode: "business_hours"
+# Team lead (owner's rule, 2026-12-03). The process: a lead lands under the
+# owner, he gives it to the team lead, and she keeps it or hands it to one of
+# her agents. So:
+#   - a hand-off made by the owner OR the team lead starts a fresh 30/60 clock
+#     for whoever now holds the lead (the team lead is on the clock too);
+#   - at 30 minutes the holder gets a warning EMAIL, at 60 a reassigned EMAIL
+#     (FUB's own notifications are not relied on), with the team lead CC'd;
+#   - an agent's missed lead goes back to the team lead to hand out again;
+#     the team lead's own missed lead goes back to the owner.
+# The team lead is matched against the active FUB users by the start of her
+# name; set team_lead_user_id to pin her FUB user id instead. If nobody
+# matches, every rule above falls back to the owner and the run logs an ERROR.
+team_lead_name: "Laila"
+team_lead_user_id:
 business_hours_start: "10:00"
-business_hours_end: "18:00"
-# Monday=0 through Sunday=6. Current setting counts all days from 10 AM to 6 PM Central.
+business_hours_end: "19:00"
+# Monday=0 through Sunday=6. Current setting counts all days from 10 AM to 7 PM Central
+# (closing time moved from 6 PM to 7 PM by the owner on 2026-12-03).
 business_hours_days: [0, 1, 2, 3, 4, 5, 6]
 local_timezone: "America/Chicago"
 

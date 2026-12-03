@@ -477,8 +477,11 @@ def test_the_sixty_minute_reassignment_actually_fires(watch_engine, tmp_db, fake
     assert [r["status"] for r in _audit(tmp_db, "new_lead_warning")] == ["created_at_reassignment"]
     assert [r["status"] for r in _audit(tmp_db, "new_lead_reassigned")] == ["completed"]
     assert _active_timers(tmp_db) == [], "a reassigned timer leaves the active set"
-    args, _ = watch_engine._sent_emails[-1]
-    assert args[0] == watch_engine.rules.owner_email, "Peter gets the reassignment email"
+    recipients = [args[0] for args, _ in watch_engine._sent_emails]
+    assert watch_engine.rules.owner_email in recipients, "Peter gets the reassignment email"
+    # The holder here is the team lead herself (user 9, Laila): her own miss
+    # goes back to Peter, and she gets the "lead reassigned" email.
+    assert recipients[-1] == "laila@example.com"
 
 
 # ── the detection gap: touch anchor vs budget anchor (2026-08-29) ────────────

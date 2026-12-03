@@ -2,7 +2,7 @@
 """
 Lightweight speed-to-lead intraday checker.
 
-Runs every 5 minutes during business hours (10am–6pm CT) via GitHub Actions.
+Runs every 5 minutes during business hours (10am–7pm CT) via GitHub Actions.
 Discovers newly assigned leads, then processes new_lead_timers — no pond
 nurture, no agent digests, no reassignment sweeps beyond the timers themselves.
 
@@ -66,8 +66,9 @@ def main() -> int:
     now_ct = datetime.datetime.now(CT)
     hour = now_ct.hour
 
-    # Only run during business hours: 10am–6pm CT (10–18)
-    if not (10 <= hour < 18):
+    # Only run during business hours: 10am–7pm CT (10–19), matching
+    # business_hours_start/end in config/rules.yaml.
+    if not (10 <= hour < 19):
         LOGGER.info("Outside business hours (%s CT) — skipping.", now_ct.strftime("%H:%M"))
         return 0
 

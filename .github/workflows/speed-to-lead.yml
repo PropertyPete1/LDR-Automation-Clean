@@ -1,6 +1,14 @@
-# Speed-to-Lead — runs every 5 minutes (polls new leads + processes timers)
-# Business hours check is built into the script (10am-6pm CT).
-# DST note: The script handles CT timezone internally; cron fires every 5 min UTC.
+# Speed-to-Lead — polls new leads + processes the 30/60-minute timers.
+# Business hours check is built into the script (10am-7pm CT).
+#
+# Cadence: GitHub's */5 cron is best-effort and in practice fired only 1-4
+# times a day, so the 30/60-minute timers were checked hours late. Each run
+# now queues the NEXT run itself (workflow_dispatch from GITHUB_TOKEN does
+# start new runs) about 5 minutes after it started — 20 minutes outside
+# business hours. The cron stays as a restart net if the chain ever breaks.
+# The concurrency group keeps at most one running + one pending run, so a cron
+# run joining an active chain collapses into it instead of doubling it, and a
+# run is never cancelled mid-write (cancel-in-progress is off).
 name: Speed-to-Lead
 
 on:
@@ -10,7 +18,11 @@ on:
 
 concurrency:
   group: ldr-speed-to-lead
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # state-sync pushes the encrypted DB to the state branch
+  actions: write    # queue the next run of this workflow
 
 env:
   DRY_RUN: "false"
@@ -28,9 +40,12 @@ env:
 jobs:
   speed-to-lead:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
 
     steps:
+      - name: Note start time
+        run: echo "RUN_STARTED_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Checkout main
         uses: actions/checkout@v4
 
@@ -64,3 +79,16 @@ jobs:
           mode: push
           github_token: ${{ secrets.GITHUB_TOKEN }}
           encryption_key: ${{ secrets.STATE_ENCRYPTION_KEY }}
+
+      - name: Queue next run (~5 min cadence)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          hour=$(TZ=America/Chicago date +%-H)
+          if [ "$hour" -ge 10 ] && [ "$hour" -lt 19 ]; then interval=300; else interval=1200; fi
+          elapsed=$(( $(date +%s) - RUN_STARTED_EPOCH ))
+          wait=$(( interval - elapsed ))
+          if [ "$wait" -gt 0 ]; then echo "Sleeping ${wait}s"; sleep "$wait"; fi
+          gh workflow run speed-to-lead.yml --repo "$GITHUB_REPOSITORY" --ref main
+          echo "Queued next Speed-to-Lead run."

@@ -50,6 +50,10 @@ from typing import Any, Dict, Iterable, Optional
 UTC = dt.timezone.utc
 
 PETER = "peter"
+#: The team lead (owner's rule, 2026-12-03): the owner hands a lead to the
+#: team lead, who keeps it or hands it to one of her agents. Her hand-off to
+#: an agent arms a timer exactly like the owner's does.
+TEAM_LEAD = "team_lead"
 OTHER = "other"
 UNKNOWN = "unknown"
 
@@ -102,19 +106,19 @@ EVIDENCE_KEYS = ("createdVia", "createdById", "created", "updated",
 
 @dataclass(frozen=True)
 class AssignerVerdict:
-    kind: str                     # PETER | OTHER | UNKNOWN
+    kind: str                     # PETER | TEAM_LEAD | OTHER | UNKNOWN
     why: str                      # the specific rule that decided it
     assigner_id: Optional[int]    # the user the fields name, when they name one
     evidence: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def arms(self) -> bool:
-        return self.kind == PETER
+        return self.kind in (PETER, TEAM_LEAD)
 
     @property
     def reason(self) -> Optional[str]:
         """The audit reason for a skip; None when the timer arms."""
-        if self.kind == PETER:
+        if self.arms:
             return None
         return REASON_UNKNOWN if self.kind == UNKNOWN else REASON_NOT_PETER
 
@@ -174,10 +178,15 @@ def automation_write_times(rows: Iterable[dict], person_id: int) -> list:
 
 def resolve_assigner(person: dict, peter_user_id: int, *,
                      since: Optional[dt.datetime] = None,
-                     automation_edits: Iterable[dt.datetime] = ()) -> AssignerVerdict:
+                     automation_edits: Iterable[dt.datetime] = (),
+                     team_lead_user_ids: Iterable[int] = ()) -> AssignerVerdict:
     """Who made `person`'s CURRENT assignment, from FUB's actor fields.
 
     person           — the FULL record (fields=allFields).
+    team_lead_user_ids — users whose hand-off to ANOTHER agent arms a timer
+                       the way the owner's does (the team lead). A lead
+                       sitting with the team lead herself is never her own
+                       routing.
     since            — the earliest moment the current assignment can have
                        been made: the lead's creation for the new-lead poll,
                        the previous completed scan for an assignment change.
@@ -185,6 +194,7 @@ def resolve_assigner(person: dict, peter_user_id: int, *,
                        (automation_write_times) — those edits carry Peter's id.
     """
     peter = int(peter_user_id)
+    leads = {int(uid) for uid in team_lead_user_ids if uid is not None} - {peter}
     evidence = {key: person.get(key) for key in EVIDENCE_KEYS}
     assignee = _user_id(person.get("assignedUserId"))
     created = parse_stamp(person.get("created"))
@@ -215,6 +225,10 @@ def resolve_assigner(person: dict, peter_user_id: int, *,
         if added_by_person:
             if created_by == peter:
                 return verdict(PETER, "added_and_assigned_by_peter", peter)
+            if created_by in leads:
+                # assignee != created_by here (her own contact returned
+                # above): the team lead added the lead and gave it to an agent.
+                return verdict(TEAM_LEAD, "added_and_assigned_by_team_lead", created_by)
             return verdict(OTHER, "added_and_assigned_by_non_peter", created_by)
         if via in HUMAN_CREATED_VIA:
             return verdict(UNKNOWN, "creator_not_recorded", created_by)
@@ -232,6 +246,12 @@ def resolve_assigner(person: dict, peter_user_id: int, *,
         return verdict(UNKNOWN, "last_edit_predates_assignment", updated_by)
     if updated_by is None or updated_by <= 0:
         return verdict(UNKNOWN, "last_edit_by_system", updated_by)
+    if updated_by in leads and assignee != updated_by:
+        # The team lead's edit is the latest one on a lead that now sits with
+        # someone else: that is her handing it to an agent. (A lead still
+        # with her proves nothing, since she cannot route a lead to herself,
+        # so that case stays unknown below.)
+        return verdict(TEAM_LEAD, "routed_by_team_lead", updated_by)
     if updated_by != peter:
         # The latest edit is someone else's: they made the assignment, or
         # they edited after whoever did. The fields cannot say which, so
