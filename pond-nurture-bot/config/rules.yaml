@@ -216,7 +216,7 @@ new_lead_timer_mode: "business_hours"
 # name; set team_lead_user_id to pin her FUB user id instead. If nobody
 # matches, every rule above falls back to the owner and the run logs an ERROR.
 team_lead_name: "Laila"
-team_lead_user_id:
+team_lead_user_id: 35   # Laila Maria (confirmed in the 2026-12-03 live run)
 business_hours_start: "10:00"
 business_hours_end: "19:00"
 # Monday=0 through Sunday=6. Current setting counts all days from 10 AM to 7 PM Central
