@@ -108,6 +108,14 @@ def main() -> int:
     fub = FollowUpBossClient(settings)
     engine = RuleEngine(settings, rules, fub, db)
 
+    # Resolve the team lead up front so every run's log says whether her
+    # hand-offs arm and who missed leads return to (an unresolved team lead
+    # logs an ERROR and the rules fall back to the owner).
+    try:
+        engine.team_lead_user()
+    except Exception as exc:  # noqa: BLE001 — never block the timers
+        LOGGER.error("Team lead lookup failed: %s", exc)
+
     # Discovery first: a lead found on this pass gets its timer created and then
     # evaluated in the same run, instead of waiting for the next one.
     #
