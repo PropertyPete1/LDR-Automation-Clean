@@ -1298,6 +1298,14 @@ class FollowUpBossClient:
             return {"dry_run": True}
         return self._request("POST", "/tasks", json_body=payload)
 
+    def update_appointment(self, appointment_id: int, payload: dict) -> dict:
+        """PUT an appointment. sendInvitation=false: FUB emails/texts nobody."""
+        if self.settings.dry_run:
+            LOGGER.info("DRY_RUN update_appointment %s", appointment_id)
+            return {"dry_run": True}
+        return self._request("PUT", f"/appointments/{int(appointment_id)}",
+                             params={"sendInvitation": "false"}, json_body=payload)
+
     def users(self, **params: Any) -> List[dict]:
         params.setdefault("limit", 100)
         data = self._request("GET", "/users", params=params)

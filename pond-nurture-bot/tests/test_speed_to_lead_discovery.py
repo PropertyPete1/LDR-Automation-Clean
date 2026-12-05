@@ -234,10 +234,15 @@ class TestFiveMinuteJobDiscoversLeads:
         assert job.run() == 0
         assert job.timers() == []
 
-    def test_outside_business_hours_makes_no_api_calls(self, job, http):
+    def test_outside_business_hours_only_the_call_calendar_runs(self, job, http):
+        # 2026-12-05: website call appointments follow the lead 24/7, so the one
+        # call allowed after hours is the tagged-contacts lookup. No polling, no
+        # timers.
         http.people = [_person(6270)]
         assert job.run(hour_ct=21) == 0
-        assert http.calls == [], "polling escaped the business-hours gate"
+        assert [(c.path, c.params.get("tags")) for c in http.calls] == [("/people", "Website Call Time")], \
+            "polling escaped the business-hours gate"
+        assert job.timers() == []
 
 
 class TestDetectionTimeAnchorHolds:

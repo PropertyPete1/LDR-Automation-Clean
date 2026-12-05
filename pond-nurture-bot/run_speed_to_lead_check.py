@@ -66,13 +66,10 @@ def main() -> int:
     now_ct = datetime.datetime.now(CT)
     hour = now_ct.hour
 
-    # Only run during business hours: 10am–7pm CT (10–19), matching
-    # business_hours_start/end in config/rules.yaml.
-    if not (10 <= hour < 19):
-        LOGGER.info("Outside business hours (%s CT) — skipping.", now_ct.strftime("%H:%M"))
-        return 0
-
-    LOGGER.info("Speed-to-lead check starting at %s CT", now_ct.strftime("%H:%M:%S"))
+    # Timers only run during business hours: 10am–7pm CT (10–19), matching
+    # business_hours_start/end in config/rules.yaml. The website call-calendar
+    # sync below runs on every run, 24/7, before this gate is applied.
+    in_hours = 10 <= hour < 19
 
     load_dotenv()
 
@@ -95,7 +92,29 @@ def main() -> int:
     settings = Settings.from_env()
     if not settings.fub_api_key:
         LOGGER.error("FUB_API_KEY is missing — aborting.")
-        return 1
+        return 1 if in_hours else 0
+
+    db = AuditDB(settings.database_path)
+    fub = FollowUpBossClient(settings)
+
+    # Website call times follow the lead to whoever holds it now (Laila's
+    # round-robin hand-offs included). 24/7 and independent of the timer
+    # switches, so neither a late hand-off nor timers being off can strand a
+    # call on the wrong calendar. Never blocks the timers.
+    try:
+        try:
+            from src.fub_automation.call_calendar import sync_website_call_appointments
+        except ModuleNotFoundError:
+            from fub_automation.call_calendar import sync_website_call_appointments
+        sync_website_call_appointments(fub, db)
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.error("Call calendar sync failed: %s", exc)
+
+    if not in_hours:
+        LOGGER.info("Outside business hours (%s CT) — timers skipped.", now_ct.strftime("%H:%M"))
+        return 0
+
+    LOGGER.info("Speed-to-lead check starting at %s CT", now_ct.strftime("%H:%M:%S"))
 
     rules = Rules.load(settings.rules_path)
 
@@ -104,8 +123,6 @@ def main() -> int:
         LOGGER.info("Speed-to-lead disabled in rules.yaml — skipping.")
         return 0
 
-    db = AuditDB(settings.database_path)
-    fub = FollowUpBossClient(settings)
     engine = RuleEngine(settings, rules, fub, db)
 
     # Resolve the team lead up front so every run's log says whether her
