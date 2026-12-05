@@ -1298,6 +1298,16 @@ class FollowUpBossClient:
             return {"dry_run": True}
         return self._request("POST", "/tasks", json_body=payload)
 
+    def get_appointment(self, appointment_id: int) -> Optional[dict]:
+        """One appointment as FUB has it now; None if it was deleted (404)."""
+        try:
+            data = self._request("GET", f"/appointments/{int(appointment_id)}")
+        except RuntimeError as exc:
+            if " failed 404" in str(exc):
+                return None
+            raise
+        return data or None
+
     def update_appointment(self, appointment_id: int, payload: dict) -> dict:
         """PUT an appointment. sendInvitation=false: FUB emails/texts nobody."""
         if self.settings.dry_run:
