@@ -192,6 +192,42 @@ def test_two_bookings_both_follow_the_lead(tmp_db):
     assert fub.users_on(1) == [STEF] and fub.users_on(2) == [STEF]
 
 
+def test_an_old_booking_rescheduled_by_hand_follows_even_with_a_newer_booking(tmp_db):
+    """ChatGPT re-review repro: appointment 1 booked two days ago but moved by
+    hand to today 4 PM, appointment 2 booked for today. Both must follow."""
+    two_days_ago = CALL - dt.timedelta(days=2)
+    fub = FakeFub([_person(holder=AGENT2)], {777: _note(_ref(appt=1, at=two_days_ago), _ref(appt=2))},
+                  [_appt(1, users=(STEF,), start=CALL), _appt(2, users=(STEF,))])
+    sync_website_call_appointments(fub, tmp_db, now=NOW)
+    assert fub.users_on(1) == [AGENT2] and fub.users_on(2) == [AGENT2]
+
+
+def test_a_new_booking_landing_mid_run_keeps_the_tag(tmp_db):
+    """ChatGPT re-review repro: the runner read only the old booking, then the
+    website added a new one before the runner reached the untag step."""
+    old = CALL - dt.timedelta(days=3)
+    notes_first = _note(_ref(appt=1, at=old))
+    notes_later = _note(_ref(appt=1, at=old), _ref(appt=2))
+
+    class MidRun(FakeFub):
+        reads = 0
+
+        def get_notes(self, person_id, limit=100):
+            self.reads += 1
+            return notes_first if self.reads == 1 else notes_later
+    fub = MidRun([_person(holder=STEF)], {}, [_appt(1, start=old), _appt(2)])
+    sync_website_call_appointments(fub, tmp_db, now=NOW)
+    assert fub.person_updates == [], "the new booking's tag must stay"
+
+
+def test_an_error_reading_an_appointment_never_untags(tmp_db):
+    old = CALL - dt.timedelta(days=3)
+    fub = FakeFub([_person(holder=STEF)], {777: _note(_ref(appt=1, at=old))}, [])
+    fub.appts[1] = RuntimeError("FUB 500")
+    sync_website_call_appointments(fub, tmp_db, now=NOW)
+    assert fub.person_updates == []
+
+
 # ── the tag ──────────────────────────────────────────────────────────────────
 
 def test_a_day_after_the_call_the_tag_comes_off_from_a_fresh_read(tmp_db):

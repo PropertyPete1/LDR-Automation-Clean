@@ -40,8 +40,9 @@ UTC = dt.timezone.utc
 
 WEBSITE_CALL_TAG = "Website Call Time"
 SYNC_ACTION = "website_call_appointment"
-# The tag comes off once every call on the contact is over a day in the past
-# (and none was moved later by hand), so the contact stops being checked.
+# The tag comes off once every call on the contact is over (per FUB) and the
+# newest booked time is over a day old, so the contact stops being checked.
+UNTAG_AFTER = dt.timedelta(days=1)
 _REF = re.compile(r"\[website-call appt=(\d+) start=(\S+?) user=(\d+)\]")
 
 
@@ -112,13 +113,9 @@ def _starts_after(appt: Optional[dict], now: dt.datetime) -> bool:
     return start is not None and start > now
 
 
-def _sync_one(fub, db, pid: int, ref: CallRef, holder: int, now: dt.datetime, summary: Dict[str, int]) -> None:
-    appt = fub.get_appointment(ref.appointment_id)
-    if not appt:
-        return  # deleted in FUB: nothing to move
+def _sync_one(fub, db, pid: int, ref: CallRef, appt: dict, holder: int, summary: Dict[str, int]) -> None:
+    """appt is FUB's current copy and is known to start in the future."""
     start = _parse_start(str(appt.get("start") or ""))
-    if start is None or start <= now:
-        return  # already started or over: never move a call in progress
     users = invited_users(appt)
     if holder in users:
         return  # already on the holder's calendar (anyone added by hand stays)
@@ -132,14 +129,17 @@ def _sync_one(fub, db, pid: int, ref: CallRef, holder: int, now: dt.datetime, su
         LOGGER.info("Call calendar: appointment %s moved from users %s to user %s", ref.appointment_id, users, holder)
 
 
-def _untag(fub, db, pid: int, last: CallRef, summary: Dict[str, int]) -> None:
-    """Take only our tag off, from a FRESH read of the contact's tags.
+def _untag(fub, db, pid: int, known: set, last: CallRef, summary: Dict[str, int]) -> None:
+    """Take only our tag off, from FRESH reads of the contact's notes and tags.
 
-    FUB has no remove-one-tag call, so the write replaces the list; reading it
-    immediately before writing keeps the window for clobbering a tag another
-    system adds to a fraction of a second, and the tag only comes off once, 2h
-    after the call.
+    The notes are read again first: if a new booking landed since this run
+    listed them, the tag stays. FUB has no remove-one-tag call, so the write
+    replaces the list; reading the tags immediately before writing keeps the
+    window for clobbering a tag another system adds to a moment, and it happens
+    once per contact, a day after the last call.
     """
+    if {r.appointment_id for r in call_refs(fub.get_notes(pid, limit=100))} - known:
+        return  # a new booking arrived meanwhile: keep tracking
     fresh = fub.get_person(pid) or {}
     tags = fresh.get("tags")
     if not isinstance(tags, list) or WEBSITE_CALL_TAG not in tags:
@@ -173,27 +173,24 @@ def sync_website_call_appointments(fub, db, *, now: Optional[dt.datetime] = None
                 # The website writes the note before the tag, so this should not
                 # happen; if it does, wait rather than drop the contact.
                 continue
-            # Reference start is only a pre-filter (a call rescheduled by hand
-            # is judged by FUB's own start below); allow a day of slack.
-            candidates = [r for r in refs if r.start + dt.timedelta(days=1) > now]
-            if not candidates:
-                # Every booked time is over a day old. Before taking the tag
-                # off, make sure none was rescheduled by hand to a later time.
-                still_ahead = [r for r in refs if _starts_after(fub.get_appointment(r.appointment_id), now)]
-                if still_ahead:
-                    candidates = still_ahead
-                else:
-                    _untag(fub, db, pid, refs[-1], summary)
-                    continue
             holder = _int(person.get("assignedUserId"))
-            if holder <= 0:
-                continue  # in a pond / unassigned: leave the calendar alone
-            for ref in candidates:
+            any_ahead = False
+            # Every reference is checked against FUB's own copy, so a call
+            # rescheduled by hand is judged by its real time.
+            for ref in refs:
                 try:
-                    _sync_one(fub, db, pid, ref, holder, now, summary)
+                    appt = fub.get_appointment(ref.appointment_id)
+                    if not _starts_after(appt, now):
+                        continue  # deleted, started or over: never moved
+                    any_ahead = True
+                    if holder > 0:  # in a pond / unassigned: leave the calendar alone
+                        _sync_one(fub, db, pid, ref, appt, holder, summary)
                 except Exception as exc:  # noqa: BLE001 — one appointment never stops the next
                     summary["errors"] += 1
+                    any_ahead = True  # unknown: never untag on an error
                     LOGGER.error("Call calendar: appointment %s failed: %s", ref.appointment_id, exc)
+            if not any_ahead and refs[-1].start + UNTAG_AFTER < now:
+                _untag(fub, db, pid, {r.appointment_id for r in refs}, refs[-1], summary)
         except Exception as exc:  # noqa: BLE001 — one contact never stops the rest
             summary["errors"] += 1
             LOGGER.error("Call calendar: contact %s failed: %s", person.get("id"), exc)
