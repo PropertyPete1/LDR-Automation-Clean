@@ -247,6 +247,17 @@ def test_the_tag_stays_while_a_call_moved_later_by_hand_is_still_ahead(tmp_db):
     assert fub.users_on(5150) == [STEF], "and it still follows the lead"
 
 
+def test_a_call_rescheduled_by_hand_counts_its_day_from_the_new_time(tmp_db):
+    """ChatGPT round 3 repro: booked Monday, moved by hand to Thursday; the tag
+    must not come off at Thursday 4:05 PM."""
+    monday = CALL - dt.timedelta(days=3)
+    fub = FakeFub([_person(holder=STEF)], {777: _note(_ref(at=monday))}, [_appt(users=(STEF,), start=CALL)])
+    sync_website_call_appointments(fub, tmp_db, now=CALL + dt.timedelta(minutes=5))
+    assert fub.person_updates == []
+    sync_website_call_appointments(fub, tmp_db, now=CALL + dt.timedelta(days=1, minutes=5))
+    assert len(fub.person_updates) == 1
+
+
 def test_shortly_after_the_call_the_tag_stays(tmp_db):
     fub = _fub(holder=STEF)
     sync_website_call_appointments(fub, tmp_db, now=CALL + dt.timedelta(hours=3))

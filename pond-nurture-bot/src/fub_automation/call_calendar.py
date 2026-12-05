@@ -175,11 +175,17 @@ def sync_website_call_appointments(fub, db, *, now: Optional[dt.datetime] = None
                 continue
             holder = _int(person.get("assignedUserId"))
             any_ahead = False
+            # The 1-day cleanup clock runs from the latest REAL start (a call
+            # rescheduled by hand counts from its new time).
+            latest = refs[-1].start
             # Every reference is checked against FUB's own copy, so a call
             # rescheduled by hand is judged by its real time.
             for ref in refs:
                 try:
                     appt = fub.get_appointment(ref.appointment_id)
+                    real = _parse_start(str((appt or {}).get("start") or ""))
+                    if real is not None and real > latest:
+                        latest = real
                     if not _starts_after(appt, now):
                         continue  # deleted, started or over: never moved
                     any_ahead = True
@@ -189,7 +195,7 @@ def sync_website_call_appointments(fub, db, *, now: Optional[dt.datetime] = None
                     summary["errors"] += 1
                     any_ahead = True  # unknown: never untag on an error
                     LOGGER.error("Call calendar: appointment %s failed: %s", ref.appointment_id, exc)
-            if not any_ahead and refs[-1].start + UNTAG_AFTER < now:
+            if not any_ahead and latest + UNTAG_AFTER < now:
                 _untag(fub, db, pid, {r.appointment_id for r in refs}, refs[-1], summary)
         except Exception as exc:  # noqa: BLE001 — one contact never stops the rest
             summary["errors"] += 1
