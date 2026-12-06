@@ -149,6 +149,30 @@ def test_thirty_minute_warning_emails_the_agent_with_laila_cc(team, tmp_db, fake
     assert [r["status"] for r in _audit(tmp_db, "new_lead_warning_email")] == ["sent"]
 
 
+# ── the hand-off heads-up (owner's rule, 2026-12-05) ────────────────────────
+
+def test_hand_off_heads_up_names_laila_comes_from_the_team_alias(team):
+    team.rules.team_email = "team@example.com"
+    team._send_speed_to_lead_agent_alert(_stub(42, STEF), STEF)
+    alerts = [(a, k) for a, k in team._sent if "New lead for you" in a[1]]
+    assert len(alerts) == 1
+    args, kwargs = alerts[0]
+    assert args[0] == STEF_ADDR
+    assert kwargs["from_email"] == "Lifestyle Design Realty <team@example.com>"
+    assert kwargs["cc"] == [LAILA_ADDR], "Laila CC'd, not Peter"
+    assert "heads-up" in args[2] and "goes to Laila Maria at 60 minutes" in args[2]
+    assert "Peter" not in args[2]
+
+
+def test_timer_emails_come_from_the_team_alias(team, tmp_db, fake_http):
+    team.rules.team_email = "team@example.com"
+    tmp_db.add_new_lead_timer(42, STEF, created_at=(NOW - dt.timedelta(minutes=35)).isoformat())
+    fake_http.responses = [(200, {"people": [_stub(42, STEF)]}), (200, {}), (200, {"id": 900}), (200, {"id": 901})]
+    team.process_new_lead_timers()
+    warning = [(a, k) for a, k in team._sent if "MIN WARNING" in a[1]][0]
+    assert warning[1]["from_email"] == "Lifestyle Design Realty <team@example.com>"
+
+
 # ── the 60-minute line ──────────────────────────────────────────────────────
 
 def test_an_agents_miss_goes_back_to_laila_with_a_fresh_clock(team, tmp_db, fake_http):

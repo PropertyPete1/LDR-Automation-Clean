@@ -7252,12 +7252,21 @@ class RuleEngine:
                 sms_link = make_sms_uri(lead_phone, sms_body, agent_name=agent_first, lead_id=str(person["id"]))
             phone_display = lead_phone or "(no phone on file)"
             source = display_source(person)
-            subject = f"\U0001f6a8 NEW LEAD ASSIGNED: {lead_name} — Contact within 30 min!"
+            # Owner's rule 2026-12-05: this is a heads-up, not a warning. It goes
+            # out the moment the lead is handed over, says who gets it on a miss
+            # (an agent's miss goes to the team lead, hers to Peter), and comes
+            # from the team alias, not Peter's own address.
+            warn = self.rules.new_lead_warning_minutes
+            limit = self.rules.new_lead_reassign_minutes
+            _, fallback_name, _ = self.speed_to_lead_fallback(assigned_user_id)
+            subject = f"\U0001f514 New lead for you: {lead_name}"
             html_body = (
-                f"<h2>\U0001f6a8 New Lead Assigned to You</h2>"
+                f"<h2>\U0001f514 New Lead for You</h2>"
                 f"<p>Hi {html.escape(agent_first)},</p>"
-                f"<p>A new lead has been assigned to you. Please make first contact within <strong>30 minutes</strong> "
-                f"or the lead will be reassigned to {html.escape(self.rules.peter_name)}.</p>"
+                f"<p>This is just a heads-up that <strong>{html.escape(lead_name)}</strong> was assigned to you. "
+                f"Reach out now. A logged call, text or email in Follow Up Boss stops the clock. If nothing is "
+                f"logged, you get a reminder at {warn} minutes and the lead goes to "
+                f"{html.escape(fallback_name)} at {limit} minutes.</p>"
                 f"<table style='border-collapse:collapse;margin:16px 0;'>"
                 f"<tr><td style='padding:4px 12px;font-weight:bold;'>Name:</td><td style='padding:4px 12px;'>{html.escape(lead_name)}</td></tr>"
                 f"<tr><td style='padding:4px 12px;font-weight:bold;'>Phone:</td><td style='padding:4px 12px;'>{html.escape(phone_display)}</td></tr>"
@@ -7273,17 +7282,23 @@ class RuleEngine:
                     f"<p style='color:#666;font-size:12px;font-style:italic;'>Suggested: \"{html.escape(sms_body)}\"</p>"
                 )
             html_body += (
-                f"<p style='color:#666;font-size:12px;'>\u23f0 Timer: 30-min warning \u2192 60-min auto-reassignment to {self.rules.peter_name}</p>"
+                f"<p style='color:#666;font-size:12px;'>Texts sent from your personal phone don't show in Follow Up "
+                f"Boss and don't stop the clock. Text from Follow Up Boss, or log it there.</p>"
             )
-            plain_body = f"New lead assigned: {lead_name}\nPhone: {phone_display}\nSource: {source}\n\nPlease make first contact within 30 minutes or the lead will be reassigned to {self.rules.peter_name}."
+            plain_body = (
+                f"Hi {agent_first},\n\nThis is just a heads-up that {lead_name} was assigned to you. Reach out now. "
+                f"A logged call, text or email in Follow Up Boss stops the clock. If nothing is logged, you get a "
+                f"reminder at {warn} minutes and the lead goes to {fallback_name} at {limit} minutes.\n\n"
+                f"Name: {lead_name}\nPhone: {phone_display}\nSource: {source}"
+            )
             if sms_link:
                 plain_body += f"\n\nTap to Text: {sms_link}\nSuggested: \"{sms_body}\""
             self.email.send(
                 agent_email,
                 subject,
                 plain_body,
-                from_email=self.rules.owner_email,
-                cc=[self.rules.owner_email],
+                from_email=self.speed_to_lead_from(),
+                cc=self.speed_to_lead_cc(assigned_user_id),
                 html_body=html_body,
             )
             _alert_status = "dry_run_sent" if self.settings.dry_run else "sent"
@@ -7329,6 +7344,13 @@ class RuleEngine:
             )
         except Exception as mail_exc:
             LOGGER.warning("Failed to send reassignment email to Peter for lead %s: %s", person_id, mail_exc)
+
+    def speed_to_lead_from(self) -> str:
+        """Owner's rule 2026-12-05: speed-to-lead emails to the team come from
+        the team alias (verified send-as on the bot's mailbox), so they don't
+        read as Peter personally."""
+        alias = (self.rules.team_email or "").strip()
+        return f"Lifestyle Design Realty <{alias}>" if alias else self.rules.owner_email
 
     # ── Speed-to-lead emails and the team-lead return (owner's rule, 2026-12-03) ──
     # FUB's own notifications for the warning note/task were not reaching
@@ -7434,7 +7456,7 @@ class RuleEngine:
                 f"<p style='color:#666;font-size:12px;'>A logged call, text or email stops the clock. "
                 f"A note that only says \"got it\" does not. The clock runs {hours}.</p>"
             )
-            self.email.send(to_email, subject, plain, from_email=self.rules.owner_email,
+            self.email.send(to_email, subject, plain, from_email=self.speed_to_lead_from(),
                             cc=cc, html_body=html_body)
             self.db.log("new_lead_warning_email",
                         "dry_run_sent" if self.settings.dry_run else "sent", person_id,
@@ -7485,7 +7507,7 @@ class RuleEngine:
                            f"clock has restarted for you.")
                 plain += f"\n\n{restart}"
                 html_body += f"<p><strong>{html.escape(restart)}</strong></p>"
-            self.email.send(to_email, subject, plain, from_email=self.rules.owner_email,
+            self.email.send(to_email, subject, plain, from_email=self.speed_to_lead_from(),
                             cc=cc, html_body=html_body)
             self.db.log("new_lead_reassigned_email",
                         "dry_run_sent" if self.settings.dry_run else "sent", person_id,
