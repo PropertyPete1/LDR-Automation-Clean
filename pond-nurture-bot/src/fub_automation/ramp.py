@@ -168,13 +168,21 @@ def count_sends(con: sqlite3.Connection, start: dt.datetime, end: dt.datetime) -
 
 
 def count_bounce_ish(con: sqlite3.Connection, start: dt.datetime, end: dt.datetime) -> int:
-    """Send failures plus detected bounces — anything that means mail did not land."""
+    """Send failures plus detected bounces — anything that means mail did not land.
+
+    Errors caused by the AI account being out of credit are left out
+    (2026-12-06): no email was ever attempted for those leads, so they say
+    nothing about the list's health. On 2026-12-04/05 they made up the whole
+    "bounce/failure 61.4%" hold. Newer runs log one 'llm_unavailable' row
+    instead, which this never counted.
+    """
     a = ",".join("?" for _ in EMAIL_SEND_ACTIONS)
     errors = _count(
         con,
         f"""SELECT COUNT(*) FROM audit_log
             WHERE created_at >= ? AND created_at < ?
-              AND action IN ({a}) AND status = 'error'""",
+              AND action IN ({a}) AND status = 'error'
+              AND COALESCE(details, '') NOT LIKE '%credit balance is too low%'""",
         (start.isoformat(), end.isoformat(), *EMAIL_SEND_ACTIONS),
     )
     bounces = _count(

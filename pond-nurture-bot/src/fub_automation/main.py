@@ -37,6 +37,9 @@ import yaml
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from anthropic import Anthropic
+from anthropic import AuthenticationError as _AnthropicAuthError
+from anthropic import BadRequestError as _AnthropicBadRequestError
+from anthropic import PermissionDeniedError as _AnthropicPermissionError
 from pydantic import BaseModel
 
 from .seller_nurture import (
@@ -1411,6 +1414,28 @@ class FollowUpBossClient:
         return self._request("POST", "/textMessages", json_body=payload, registered=True)
 
 
+class LLMUnavailableError(RuntimeError):
+    """The AI account itself is unusable: out of credit, bad key, or no access.
+
+    Added 2026-12-06. On 2026-12-04 the Anthropic credit balance ran out
+    mid-run (after 145 sends). Every later lead then made its own failed API
+    call and was logged as a per-lead pond 'error' — 407 that day, 805 on
+    2026-12-05, 0 sent — and the ramp counted those as mail failures
+    ("bounce/failure 61.4%"), which hid the real cause. None of those leads
+    could ever have succeeded, so this is raised instead and the pond loop
+    stops on the first one.
+    """
+
+
+def _llm_account_problem(exc: BaseException) -> Optional[str]:
+    """Return a short reason when `exc` means the whole AI account is down."""
+    if isinstance(exc, (_AnthropicAuthError, _AnthropicPermissionError)):
+        return "AI API key rejected or lacks access"
+    if isinstance(exc, _AnthropicBadRequestError) and "credit balance" in str(exc).lower():
+        return "Anthropic API credit balance is too low"
+    return None
+
+
 class ContentGenerator:
     def __init__(self, settings: Settings, rules: Rules):
         api_key = os.getenv("ANTHROPIC_API_KEY") or os.getenv("OPENAI_API_KEY") or ""
@@ -1440,7 +1465,13 @@ class ContentGenerator:
         if system_text:
             kwargs["system"] = system_text
 
-        response = self.client.messages.create(**kwargs)
+        try:
+            response = self.client.messages.create(**kwargs)
+        except Exception as exc:  # noqa: BLE001
+            reason = _llm_account_problem(exc)
+            if reason:
+                raise LLMUnavailableError(f"{reason}: {exc}") from exc
+            raise
         content = response.content[0].text if response.content else ""
         # Strip markdown code fences if present (common with Claude JSON output)
         if content.startswith("```"):
@@ -1640,6 +1671,10 @@ class ContentGenerator:
                     person.get("id"), intent_cat, confidence, reason,
                 )
             return should_skip, reason
+        except LLMUnavailableError:
+            # Not a per-lead hiccup: the skip gate cannot run for anyone, and
+            # "don't skip" would let a send through with the gate absent.
+            raise
         except Exception as exc:  # noqa: BLE001
             LOGGER.warning("LLM skip check failed for person %s: %s", person.get("id"), exc)
             return False, ""
@@ -3602,6 +3637,16 @@ class RuleEngine:
                 status = self.process_reengagement_candidate(person)
                 if status in ("sent", "dry_run_sent"):
                     sent_count += 1
+            except LLMUnavailableError as exc:
+                # Every remaining lead would fail the same way. Stop here, log
+                # it once, and let the daily update say why nothing went out.
+                LOGGER.error(
+                    "Pond nurture stopped: AI writer unavailable (%s). %s sent before it stopped.",
+                    exc, sent_count,
+                )
+                self.db.log("pond_nurture", "llm_unavailable", None,
+                            {"error": str(exc), "sent_before_stop": sent_count})
+                break
             except Exception as exc:  # noqa: BLE001
                 LOGGER.exception("pond nurture failed for person %s", person.get("id"))
                 self.db.log("pond_nurture", "error", person.get("id"), {"error": str(exc)})
@@ -5853,6 +5898,10 @@ class RuleEngine:
         # like a quiet day rather than a suppressed run.
         deal_failed_rows = self.db.recent_audit_rows(["deal_check_failed_closed"], since)
         deal_failed_closed_today = len(deal_failed_rows)
+        # AI writer outages today (out of credit / bad key). Pond nurture stops
+        # on the first one, so 0 sent reads as "AI down", not "quiet day".
+        llm_down_rows = [r for r in rows
+                         if r.get("action") == "pond_nurture" and r.get("status") == "llm_unavailable"]
 
         # Untouched-assignment alerts fired today (assignment safety net)
         untouched_alerts: List[dict] = []
@@ -6123,6 +6172,13 @@ class RuleEngine:
         # Fail-closed deal checks: leads we deliberately did NOT touch today
         # because FUB's deals API was unreachable. Surfaced so a silent outage
         # reads as "suppressed", not as "quiet day".
+        if llm_down_rows:
+            lines += [
+                "🛑 POND EMAILS STOPPED — the AI email writer is unavailable "
+                "(Anthropic credit out or API key rejected). Nothing more goes out "
+                "until that is fixed.",
+                "",
+            ]
         if deal_failed_closed_today:
             lines += [
                 f"⚠️  {deal_failed_closed_today} lead(s) skipped — FUB deals API unavailable "
@@ -6155,6 +6211,11 @@ class RuleEngine:
         html_lines.append(
             f'<p style="color:{_ramp_colour};font-size:0.9em;">🚦 {ramp_status_line}</p>'
         )
+        if llm_down_rows:
+            html_lines.append(
+                '<p style="color:#b91c1c;"><strong>🛑 POND EMAILS STOPPED</strong> — the AI email '
+                "writer is unavailable (Anthropic credit out or API key rejected). Nothing more "
+                "goes out until that is fixed.</p>")
         if deal_failed_closed_today:
             html_lines.append(
                 f'<p style="color:#b45309;"><strong>⚠️ {deal_failed_closed_today} lead(s) skipped</strong> — '
