@@ -318,8 +318,11 @@ def test_inbound_bounce_and_staff_transport_functions_are_exact_base(m):
     base_methods(m)
     old_tree = ast.parse(_BASE_SOURCE)
     current_tree = ast.parse((ROOT / "src/fub_automation/main.py").read_text())
+    # _send_speed_to_lead_agent_alert left this frozen set on 2026-12-05: the
+    # owner asked for its wording, fallback name, CC and From address to change
+    # (covered by tests/test_speed_to_lead_team_lead.py). It is not portal code.
     names = {"send", "has_any_tag", "_is_soi_silenced", "handle_seller_bounce",
-             "_check_incoming_opt_out", "_send_speed_to_lead_agent_alert", "reassign_to_peter", "_handle_human_reply"}
+             "_check_incoming_opt_out", "reassign_to_peter", "_handle_human_reply"}
     before = {n.name: ast.dump(n) for n in ast.walk(old_tree) if isinstance(n, ast.FunctionDef) and n.name in names}
     after = {n.name: ast.dump(n) for n in ast.walk(current_tree) if isinstance(n, ast.FunctionDef) and n.name in names}
     assert set(before) == names
