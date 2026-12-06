@@ -216,10 +216,20 @@ def run_automation() -> int:
     engine.scan_untouched_assignments()  # Assignment safety net: 24h+ untouched agent assignments (task + note + summary section)
     # Backup sweep. Primary discovery is the 5-minute speed-to-lead job
     # (run_speed_to_lead_check.py); this catches anything an intraday run missed
-    # — cancelled job, Actions outage, FUB 5xx. Dedup makes the overlap free.
-    engine.poll_new_leads()
-    engine.scan_assignment_changes()  # timers for REASSIGNED leads (backup for the 5-min job)
-    engine.process_new_lead_timers()
+    # — cancelled job, Actions outage, FUB 5xx.
+    #
+    # 2026-12-05: the overlap was NOT free. This run works from the state DB it
+    # pulled when it started, often 20+ minutes earlier, so a hand-off the
+    # 5-minute job had already handled looked new here and the agent got the
+    # "new lead" email twice (Pegge, David KC, 2:08 and 2:22 PM). The backup now
+    # runs only when the 5-minute job is NOT live; when it is, it owns every
+    # speed-to-lead email.
+    if speed_to_lead_job_is_live():
+        print("Speed-to-lead backup sweep skipped: the 5-minute job is live.")
+    else:
+        engine.poll_new_leads()
+        engine.scan_assignment_changes()  # timers for REASSIGNED leads (backup for the 5-min job)
+        engine.process_new_lead_timers()
     engine.scan_new_closed_leads()  # Phase 3b: same-day congrats email when a deal closes
     engine.scan_closed_drip()  # Phase 3: quarterly check-in emails for Closed/Past Client/Sphere leads
     engine.scan_deleted_leads()  # Ghost sweep: drop needs-reply/watch/timer rows whose FUB record is gone
@@ -342,6 +352,36 @@ def _post_dashboard_observation(db, settings) -> None:
             print(f'  [dashboard-obs] POST failed ({resp.status_code}): {resp.text[:200]}')
     except Exception as e:
         print(f'  [dashboard-obs] POST error: {e}')
+
+
+def speed_to_lead_job_is_live(max_age_minutes: int = 20) -> bool:
+    """True when the 5-minute speed-to-lead workflow finished a successful run
+    in the last `max_age_minutes`, checked right now through the GitHub API.
+    Any doubt (no token, API error, nothing recent) returns False, so the
+    backup sweep still runs during a real outage."""
+    import datetime as _dt
+    import json as _json
+    import urllib.request as _req
+
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if not token or not repo:
+        return False
+    url = (f"https://api.github.com/repos/{repo}/actions/workflows/speed-to-lead.yml/runs"
+           "?status=success&per_page=1")
+    try:
+        request = _req.Request(url, headers={"Authorization": f"Bearer {token}",
+                                             "Accept": "application/vnd.github+json"})
+        with _req.urlopen(request, timeout=20) as resp:
+            runs = _json.load(resp).get("workflow_runs") or []
+        if not runs:
+            return False
+        finished = _dt.datetime.fromisoformat(str(runs[0]["updated_at"]).replace("Z", "+00:00"))
+        age = _dt.datetime.now(_dt.timezone.utc) - finished
+        return age <= _dt.timedelta(minutes=max_age_minutes)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Speed-to-lead liveness check failed ({exc}); running the backup sweep.")
+        return False
 
 
 def _ping_healthcheck_daily() -> None:

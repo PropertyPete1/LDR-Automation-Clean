@@ -41,6 +41,7 @@ jobs:
     # contents:write, and neither needs anything else.
     permissions:
       contents: write
+      actions: read  # speed_to_lead_job_is_live() reads the 5-minute job's last run
 
     steps:
       - name: Checkout main
@@ -70,6 +71,9 @@ jobs:
           # tracked on main, and a modified tracked file here breaks the state
           # DB push below. The publish step regenerates from the same DB anyway.
           TELEMETRY_STATUS_DIR: ${{ runner.temp }}/telemetry
+          # Read-only use: checks whether the 5-minute speed-to-lead job is
+          # live before running the backup sweep (no duplicate agent emails).
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "=== Daily Automation — DRY_RUN=$DRY_RUN ==="
           python3 run_approved_daily_automation.py
