@@ -160,8 +160,11 @@ def test_hand_off_heads_up_names_laila_comes_from_the_team_alias(team):
     assert args[0] == STEF_ADDR
     assert kwargs["from_email"] == "Lifestyle Design Realty <team@example.com>"
     assert kwargs["cc"] == [LAILA_ADDR], "Laila CC'd, not Peter"
-    assert "heads-up" in args[2] and "goes to Laila Maria at 60 minutes" in args[2]
-    assert "Peter" not in args[2]
+    body = args[2]
+    assert "You've got a new lead: Jose Reyes" in body
+    # Owner's rule: no clock or reassignment talk at hand-off; that's for the 30/60 emails.
+    for word in ("reassign", "minutes", "warning", "clock", "Peter"):
+        assert word not in body
 
 
 def test_timer_emails_come_from_the_team_alias(team, tmp_db, fake_http):

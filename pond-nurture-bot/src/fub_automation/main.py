@@ -7203,7 +7203,7 @@ class RuleEngine:
                                            touch_anchor_at=fub_created.isoformat())
                 self.db.log("new_lead_timer", "started_polling", person_id, {"assignedUserId": assigned_user_id, "fub_created_at": person.get("created")})
                 LOGGER.info("API Polling: Started speed-to-lead timer for Lead %s (Assigned to Agent %s)", person_id, assigned_user_id)
-                # Send immediate email notification to the agent with click-to-text link
+                # Lead notice to the agent (no clock talk; the warning is the 30-min email)
                 self._send_speed_to_lead_agent_alert(person, assigned_int)
 
     def _send_speed_to_lead_agent_alert(self, person: dict, assigned_user_id: int) -> None:
@@ -7252,21 +7252,16 @@ class RuleEngine:
                 sms_link = make_sms_uri(lead_phone, sms_body, agent_name=agent_first, lead_id=str(person["id"]))
             phone_display = lead_phone or "(no phone on file)"
             source = display_source(person)
-            # Owner's rule 2026-12-05: this is a heads-up, not a warning. It goes
-            # out the moment the lead is handed over, says who gets it on a miss
-            # (an agent's miss goes to the team lead, hers to Peter), and comes
-            # from the team alias, not Peter's own address.
-            warn = self.rules.new_lead_warning_minutes
-            limit = self.rules.new_lead_reassign_minutes
-            _, fallback_name, _ = self.speed_to_lead_fallback(assigned_user_id)
-            subject = f"\U0001f514 New lead for you: {lead_name}"
+            # Owner's rule 2026-12-05: the agent gets the lead by email the moment
+            # it's handed over, as a plain "new lead" notice. No timer or
+            # reassignment talk here: that only comes in the 30-minute warning and
+            # the 60-minute reassignment emails. Sent from the team alias.
+            subject = f"\U0001f3e1 New lead for you: {lead_name}"
             html_body = (
-                f"<h2>\U0001f514 New Lead for You</h2>"
+                f"<h2>\U0001f3e1 New Lead for You</h2>"
                 f"<p>Hi {html.escape(agent_first)},</p>"
-                f"<p>This is just a heads-up that <strong>{html.escape(lead_name)}</strong> was assigned to you. "
-                f"Reach out now. A logged call, text or email in Follow Up Boss stops the clock. If nothing is "
-                f"logged, you get a reminder at {warn} minutes and the lead goes to "
-                f"{html.escape(fallback_name)} at {limit} minutes.</p>"
+                f"<p>You've got a new lead: <strong>{html.escape(lead_name)}</strong>. "
+                f"Here are the details.</p>"
                 f"<table style='border-collapse:collapse;margin:16px 0;'>"
                 f"<tr><td style='padding:4px 12px;font-weight:bold;'>Name:</td><td style='padding:4px 12px;'>{html.escape(lead_name)}</td></tr>"
                 f"<tr><td style='padding:4px 12px;font-weight:bold;'>Phone:</td><td style='padding:4px 12px;'>{html.escape(phone_display)}</td></tr>"
@@ -7282,13 +7277,11 @@ class RuleEngine:
                     f"<p style='color:#666;font-size:12px;font-style:italic;'>Suggested: \"{html.escape(sms_body)}\"</p>"
                 )
             html_body += (
-                f"<p style='color:#666;font-size:12px;'>Texts sent from your personal phone don't show in Follow Up "
-                f"Boss and don't stop the clock. Text from Follow Up Boss, or log it there.</p>"
+                f"<p style='color:#666;font-size:12px;'>Tip: text or call from Follow Up Boss (or log it there) "
+                f"so your contact shows on the lead.</p>"
             )
             plain_body = (
-                f"Hi {agent_first},\n\nThis is just a heads-up that {lead_name} was assigned to you. Reach out now. "
-                f"A logged call, text or email in Follow Up Boss stops the clock. If nothing is logged, you get a "
-                f"reminder at {warn} minutes and the lead goes to {fallback_name} at {limit} minutes.\n\n"
+                f"Hi {agent_first},\n\nYou've got a new lead: {lead_name}. Here are the details.\n\n"
                 f"Name: {lead_name}\nPhone: {phone_display}\nSource: {source}"
             )
             if sms_link:
