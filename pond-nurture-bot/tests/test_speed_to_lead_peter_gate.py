@@ -150,7 +150,7 @@ def test_an_unreadable_lead_is_unknown_audited_and_asked_again(gate_engine, tmp_
 
 def _moved(pid, to_agent, by):
     now = _now()
-    return _lead(pid, to_agent, created=now - dt.timedelta(days=30),
+    return _lead(pid, to_agent, created=now - dt.timedelta(days=2),
                  updated=now - dt.timedelta(minutes=1), via="API",
                  created_by=PETER, updated_by=by)
 

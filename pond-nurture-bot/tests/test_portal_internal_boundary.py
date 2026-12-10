@@ -79,7 +79,7 @@ def test_speed_poll_preserves_timer_and_internal_alert_for_portal(engine, fake_h
 @pytest.mark.parametrize("evidence", EVIDENCE)
 def test_assignment_change_preserves_timer_and_internal_alert_for_portal(engine, fake_http, monkeypatch, evidence):
     now = dt.datetime.now(UTC)
-    record = person(evidence, created=(now - dt.timedelta(days=30)).isoformat(),
+    record = person(evidence, created=(now - dt.timedelta(days=2)).isoformat(),
                     updated=(now - dt.timedelta(minutes=1)).isoformat(),
                     createdVia="API", createdById=2, updatedById=2, assignedPondId=None)
     engine.db.upsert_assignment_watch(PID, 1)

@@ -203,6 +203,11 @@ new_lead_reassign_minutes: 60
 new_lead_reassign_to_user_id: 2
 new_lead_reassign_to_name: "Peter Allen"
 new_lead_timer_mode: "business_hours"
+# Owner's rule (2026-12-10): speed-to-lead is for NEW leads only. A lead that
+# came in more than this many days ago and changes hands (an agent left and
+# the team lead handed their leads out) gets no 30/60 clock and is never
+# auto-returned. 0 turns the rule off.
+new_lead_max_age_days: 3
 # Team lead (owner's rule, 2026-12-03). The process: a lead lands under the
 # owner, he gives it to the team lead, and she keeps it or hands it to one of
 # her agents. So:

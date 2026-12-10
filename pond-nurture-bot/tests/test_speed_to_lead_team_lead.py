@@ -29,7 +29,7 @@ def _stub(pid, agent, *, routed_by=PETER, updated=None):
         "source": "Website Form",
         "updated": (updated or NOW).isoformat(),
         "createdVia": "API", "createdById": PETER,
-        "created": (NOW - dt.timedelta(days=30)).isoformat(),
+        "created": (NOW - dt.timedelta(days=2)).isoformat(),
         "updatedById": routed_by,
     }
 
@@ -227,3 +227,69 @@ def test_lailas_own_miss_goes_to_peter_and_nobody_is_cc_d(team, tmp_db, fake_htt
     args, kwargs = reassigned[0]
     assert args[0] == LAILA_ADDR and kwargs["cc"] == []
     assert tmp_db.active_new_lead_timers() == [], "Peter's own leads are not on a clock"
+
+
+# ── only NEW leads are on the clock (owner's rule, 2026-12-10) ──────────────
+# An agent left and the team lead handed that agent's leads to two others.
+# Every one got a 30/60 clock and bounced back, although none was a new lead.
+
+def _old(pid, agent, **kw):
+    stub = _stub(pid, agent, **kw)
+    stub["created"] = (NOW - dt.timedelta(days=20)).isoformat()
+    return stub
+
+
+def test_handing_over_an_old_lead_starts_no_clock_and_pages_nobody(team, tmp_db, fake_http):
+    tmp_db.upsert_assignment_watch(42, 77)  # it sat with the agent who left
+    fake_http.responses = [(200, {"people": [_old(42, STEF, routed_by=LAILA)]})] * 3
+
+    team.scan_assignment_changes()
+
+    assert tmp_db.active_new_lead_timers() == []
+    assert team._sent == [], "no hand-off email for a lead that is not new"
+    skipped = [r for r in _audit(tmp_db, "assignment_change") if r["status"] == "skipped"]
+    assert len(skipped) == 1 and "not_a_new_lead" in skipped[0]["details"]
+
+
+def test_a_clock_never_follows_an_old_lead_to_its_new_holder(team, tmp_db, fake_http):
+    # It bounced to Laila (her clock is running) and she hands it out again.
+    tmp_db.upsert_assignment_watch(42, LAILA)
+    tmp_db.add_new_lead_timer(42, LAILA, created_at=(NOW - dt.timedelta(minutes=58)).isoformat())
+    fake_http.responses = [(200, {"people": [_old(42, STEF, routed_by=LAILA)]})] * 3
+
+    team.scan_assignment_changes()
+
+    assert tmp_db.active_new_lead_timers() == []
+    assert "canceled_not_a_new_lead" in [r["status"] for r in _audit(tmp_db, "new_lead_timer")]
+
+
+def test_a_running_clock_on_an_old_lead_ends_without_a_bounce(team, tmp_db, fake_http):
+    tmp_db.add_new_lead_timer(42, STEF, created_at=(NOW - dt.timedelta(minutes=65)).isoformat())
+    fake_http.responses = [(200, {"people": [_old(42, STEF)]})] * 3
+
+    team.process_new_lead_timers()
+
+    assert [c for c in fake_http.calls if c.method in ("PUT", "POST")] == [], "nothing written to FUB"
+    assert team._sent == [], "no warning and no reassigned email"
+    assert tmp_db.active_new_lead_timers() == []
+    assert "canceled_not_a_new_lead" in [r["status"] for r in _audit(tmp_db, "new_lead_timer")]
+
+
+def test_a_new_lead_handed_over_still_gets_its_clock(team, tmp_db, fake_http):
+    tmp_db.upsert_assignment_watch(42, LAILA)
+    fake_http.responses = [(200, {"people": [_stub(42, STEF, routed_by=LAILA)]})] * 3
+
+    team.scan_assignment_changes()
+
+    timers = tmp_db.active_new_lead_timers()
+    assert len(timers) == 1 and timers[0]["assigned_user_id"] == STEF
+
+
+def test_the_rule_can_be_turned_off(team, tmp_db, fake_http):
+    team.rules.new_lead_max_age_days = 0
+    tmp_db.upsert_assignment_watch(42, LAILA)
+    fake_http.responses = [(200, {"people": [_old(42, STEF, routed_by=LAILA)]})] * 3
+
+    team.scan_assignment_changes()
+
+    assert len(tmp_db.active_new_lead_timers()) == 1

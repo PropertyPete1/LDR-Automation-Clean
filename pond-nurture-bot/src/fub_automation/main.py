@@ -165,6 +165,10 @@ class Rules:
     new_lead_warning_enabled: bool
     new_lead_reassignment_enabled: bool
     new_lead_timer_mode: str
+    # Owner's rule, 2026-12-10: only a NEW lead is on the 30/60 clock. A lead
+    # older than this many days that changes hands (an agent left and their
+    # leads were handed out) never gets a timer. 0 turns the rule off.
+    new_lead_max_age_days: int
     # Team lead (owner's rule, 2026-12-03): the owner hands leads to the team
     # lead, who keeps them or hands them to an agent. Her hand-offs arm the
     # 30/60 clock, missed leads return to her, and she is CC'd on the emails.
@@ -298,6 +302,7 @@ class Rules:
             new_lead_warning_enabled=bool(data.get("new_lead_warning_enabled", True)),
             new_lead_reassignment_enabled=bool(data.get("new_lead_reassignment_enabled", True)),
             new_lead_timer_mode=data.get("new_lead_timer_mode", "business_hours"),
+            new_lead_max_age_days=int(data.get("new_lead_max_age_days", 3)),
             team_lead_name=str(data.get("team_lead_name") or "").strip(),
             team_lead_user_id=(int(data["team_lead_user_id"])
                                if data.get("team_lead_user_id") not in (None, "") else None),
@@ -6457,6 +6462,16 @@ class RuleEngine:
                 self.db.cancel_timer(person_id)
                 self.db.log("new_lead_timer", "canceled_recruiting_source", person_id)
                 continue
+            # Only a new lead is on the clock (owner's rule, 2026-12-10): a
+            # timer running on an older lead — armed before the rule, or
+            # carried along when the lead changed hands — ends here, with no
+            # warning and no reassignment.
+            if not self.is_new_lead(person, now):
+                self.db.cancel_timer(person_id)
+                self.db.log("new_lead_timer", "canceled_not_a_new_lead", person_id, {
+                    "fub_created_at": person.get("created"),
+                    "assignedUserId": person.get("assignedUserId")})
+                continue
             # created_at anchors the 30/60-minute BUDGET at detection time.
             # The TOUCH check anchors at touch_anchor_at — when the assignment
             # actually became the agent's (lead creation for polling timers,
@@ -6804,6 +6819,26 @@ class RuleEngine:
         LOGGER.info("Deleted-lead sweep complete: %s checked, %s ghosts cleared.",
                     checked, ghosts)
 
+    def is_new_lead(self, person: Optional[dict], now: Optional[dt.datetime] = None) -> bool:
+        """Owner's rule (2026-12-10): speed-to-lead is for NEW leads only.
+
+        An agent left and the team lead handed that agent's leads to two
+        others; every one of them got a 30/60 clock and bounced back, although
+        none was a new lead. A lead that came in more than
+        rules.new_lead_max_age_days ago is somebody's existing lead being
+        handed over — it never gets a timer and never auto-returns. (The daily
+        untouched-assignment sweep still watches it.) A lead whose creation
+        date cannot be read is treated as new, which is how every lead was
+        treated before this rule."""
+        max_days = int(getattr(self.rules, "new_lead_max_age_days", 0) or 0)
+        if max_days <= 0 or not person:
+            return True
+        created = parse_fub_datetime(person.get("created"))
+        if created is None:
+            return True
+        now = now or dt.datetime.now(UTC)
+        return now - created <= dt.timedelta(days=max_days)
+
     def speed_to_lead_own_writes(self, since: dt.datetime) -> List[dict]:
         """Audit rows of the automation's own FUB person writes since `since`.
         Those edits go out on Peter's key, so FUB stamps them updatedById=2 —
@@ -7015,6 +7050,24 @@ class RuleEngine:
                         first_seen_at=old.get("first_seen_at"))
                 LOGGER.info("Assignment change: lead %s → agent %s not armed — %s (%s).",
                             person_id, assigned, verdict.reason, verdict.why)
+                continue
+            # Only a new lead gets a clock (owner's rule, 2026-12-10): an
+            # older lead changing hands is an existing lead being handed over
+            # (an agent left), not a lead that just came in.
+            if not self.is_new_lead(full, now):
+                gated += 1
+                self.db.log("assignment_change", "skipped", person_id, {
+                    "reason": "not_a_new_lead", "new_assigned_user_id": assigned,
+                    "fub_created_at": (full or {}).get("created")})
+                if person_id in active_timer_people:
+                    # A clock armed for the previous holder must not follow
+                    # the lead to the new one.
+                    self.db.cancel_timer(person_id)
+                    self.db.log("new_lead_timer", "canceled_not_a_new_lead", person_id, {
+                        "new_assigned_user_id": assigned})
+                LOGGER.info("Assignment change: lead %s → agent %s not armed — not a "
+                            "new lead (created %s).", person_id, assigned,
+                            (full or {}).get("created"))
                 continue
             # If the agent already touched the lead inside the detection gap,
             # there is nothing to warn about — don't arm, don't page.

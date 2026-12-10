@@ -1,0 +1,116 @@
+# One-shot repair. Not scheduled.
+#
+# Owner's rule (2026-12-10): speed-to-lead is for new leads only. Before the
+# rule, old leads handed from a departed agent to two others each got a 30/60
+# clock and were auto-returned. This gives each one back to the agent it was
+# handed to. See pond-nurture-bot/restore_old_lead_bounces.py.
+#
+# It runs when .github/restore-old-lead-bounces.request changes on main (or by
+# hand). That file holds two lines:
+#   mode=dry-run        (or mode=commit — the only thing that writes)
+#   since=<ISO instant>
+# The id-only report is committed to status/old_lead_restore.json.
+name: Restore old-lead speed-to-lead bounces
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/restore-old-lead-bounces.request"
+
+concurrency:
+  group: ldr-state-write
+  cancel-in-progress: false
+
+env:
+  PYTHONUNBUFFERED: "1"
+  FUB_DISABLE_SCHEDULER: "true"
+  FUB_API_KEY: ${{ secrets.FUB_API_KEY }}
+  DATABASE_PATH: "data/fub_automation.sqlite3"
+  RULES_PATH: "config/rules.yaml"
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read the request
+        id: req
+        run: |
+          set -euo pipefail
+          file=.github/restore-old-lead-bounces.request
+          mode="$(grep -E '^mode=' "$file" | head -1 | cut -d= -f2 | tr -d '[:space:]')"
+          since="$(grep -E '^since=' "$file" | head -1 | cut -d= -f2- | tr -d '[:space:]')"
+          case "$mode" in dry-run|commit) ;; *) echo "bad mode"; exit 1 ;; esac
+          [[ "$since" =~ ^[0-9T:+.Z-]+$ ]] || { echo "bad since"; exit 1; }
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "since=$since" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pond-nurture-bot/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r pond-nurture-bot/requirements.txt
+
+      - name: Pull state DB
+        uses: ./.github/actions/state-sync
+        with:
+          mode: pull
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          encryption_key: ${{ secrets.STATE_ENCRYPTION_KEY }}
+
+      - name: Restore
+        working-directory: pond-nurture-bot
+        env:
+          MODE: ${{ steps.req.outputs.mode }}
+          SINCE: ${{ steps.req.outputs.since }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = "commit" ]; then
+            DRY_RUN=false python3 restore_old_lead_bounces.py --since "$SINCE" \
+              --report ../status/old_lead_restore.json --commit
+          else
+            DRY_RUN=true python3 restore_old_lead_bounces.py --since "$SINCE" \
+              --report ../status/old_lead_restore.json
+          fi
+
+      # A partially failed commit run must still land the rows it wrote.
+      - name: Push state DB
+        if: ${{ always() && steps.req.outputs.mode == 'commit' }}
+        uses: ./.github/actions/state-sync
+        with:
+          mode: push
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          encryption_key: ${{ secrets.STATE_ENCRYPTION_KEY }}
+
+      - name: Publish the id-only report
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          [ -f status/old_lead_restore.json ] || exit 0
+          cp status/old_lead_restore.json "$RUNNER_TEMP/report.json"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch -q origin main
+            git checkout -q -B report-publish origin/main
+            mkdir -p status
+            cp "$RUNNER_TEMP/report.json" status/old_lead_restore.json
+            git add status/old_lead_restore.json
+            git diff --cached --quiet && exit 0
+            git commit -q -m "status: old-lead restore report"
+            if git push -q origin HEAD:main; then exit 0; fi
+            sleep $((attempt * 3))
+          done
+          echo "could not publish the report"; exit 1

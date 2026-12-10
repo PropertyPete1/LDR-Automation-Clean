@@ -36,7 +36,7 @@ def _stub(pid, agent, *, pond=None, stage="Lead", updated=None, name=("Jose", "R
         # default, so every pin below keeps arming exactly as before.
         "createdVia": "API",
         "createdById": 2,
-        "created": (NOW - dt.timedelta(days=30)).isoformat(),
+        "created": (NOW - dt.timedelta(days=2)).isoformat(),
         "updatedById": routed_by,
     }
 
@@ -306,7 +306,7 @@ def test_a_pre_timer_note_never_cancels_the_timer(watch_engine, tmp_db, fake_htt
     anchor = NOW - dt.timedelta(minutes=10)
     tmp_db.add_new_lead_timer(42, 9, created_at=anchor.isoformat())
     person = _stub(42, 9)
-    person["created"] = (NOW - dt.timedelta(days=30)).isoformat()
+    person["created"] = (NOW - dt.timedelta(days=2)).isoformat()
     pre_timer_note = {"id": 7, "created": (anchor - dt.timedelta(minutes=34)).isoformat(),
                       "createdById": 9, "subject": "Left a voicemail"}
     fake_http.responses = [
