@@ -1,7 +1,7 @@
 {
-  "mode": "DRY-RUN",
+  "mode": "COMMIT",
   "since": "2026-12-09T06:00:00+00:00",
-  "ran_at": "2026-12-10T22:50:23.739467+00:00",
+  "ran_at": "2026-12-10T22:50:56.299752+00:00",
   "bounced_leads": 12,
   "to_restore_by_agent": {},
   "by_reason": {
@@ -10,7 +10,7 @@
   "restored": 0,
   "failed": 0,
   "stale_timers": 12,
-  "stale_timers_cancelled": false,
+  "stale_timers_cancelled": true,
   "leads": [
     {
       "person_id": 5987,
