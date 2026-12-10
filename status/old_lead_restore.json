@@ -1,0 +1,11 @@
+{
+  "mode": "DRY-RUN",
+  "since": "2026-12-09T06:00:00+00:00",
+  "ran_at": "2026-12-10T22:46:47.629435+00:00",
+  "bounced_leads": 0,
+  "to_restore_by_agent": {},
+  "by_reason": {},
+  "restored": 0,
+  "failed": 0,
+  "leads": []
+}
