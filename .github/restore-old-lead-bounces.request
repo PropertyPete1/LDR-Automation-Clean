@@ -1,2 +1,3 @@
 mode=dry-run
 since=2026-12-09T06:00:00+00:00
+reset_timers_before=2026-12-10T23:00:00+00:00

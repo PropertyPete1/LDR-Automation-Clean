@@ -50,6 +50,9 @@ jobs:
           since="$(grep -E '^since=' "$file" | head -1 | cut -d= -f2- | tr -d '[:space:]')"
           case "$mode" in dry-run|commit) ;; *) echo "bad mode"; exit 1 ;; esac
           [[ "$since" =~ ^[0-9T:+.Z-]+$ ]] || { echo "bad since"; exit 1; }
+          reset="$(grep -E '^reset_timers_before=' "$file" | head -1 | cut -d= -f2- | tr -d '[:space:]' || true)"
+          [[ -z "$reset" || "$reset" =~ ^[0-9T:+.Z-]+$ ]] || { echo "bad reset"; exit 1; }
+          echo "reset=$reset" >> "$GITHUB_OUTPUT"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "since=$since" >> "$GITHUB_OUTPUT"
 
@@ -75,14 +78,17 @@ jobs:
         env:
           MODE: ${{ steps.req.outputs.mode }}
           SINCE: ${{ steps.req.outputs.since }}
+          RESET: ${{ steps.req.outputs.reset }}
         run: |
           set -euo pipefail
+          extra=()
+          if [ -n "$RESET" ]; then extra+=(--reset-timers-before "$RESET"); fi
           if [ "$MODE" = "commit" ]; then
             DRY_RUN=false python3 restore_old_lead_bounces.py --since "$SINCE" \
-              --report ../status/old_lead_restore.json --commit
+              --report ../status/old_lead_restore.json "${extra[@]}" --commit
           else
             DRY_RUN=true python3 restore_old_lead_bounces.py --since "$SINCE" \
-              --report ../status/old_lead_restore.json
+              --report ../status/old_lead_restore.json "${extra[@]}"
           fi
 
       # A partially failed commit run must still land the rows it wrote.

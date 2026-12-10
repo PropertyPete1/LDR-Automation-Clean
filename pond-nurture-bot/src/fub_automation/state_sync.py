@@ -525,13 +525,25 @@ def push(
                     f"early-warning line; pushes stop at {MAX_BLOB_BYTES}. Pushing. The DB needs "
                     f"pruning or a VACUUM before it gets there.")
             stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            # A ROOT commit, never a child of the tip (2026-12-10). Each push
+            # adds a ~28 MB encrypted blob git cannot delta; chained, 4,101 of
+            # them reached GitHub's 100 GB repository quota and every push to
+            # the repository was refused. With no parent the branch is always
+            # exactly one commit, and the blob it replaces becomes unreachable
+            # for GitHub to collect.
             commit = _commit_blob(
-                repo, enc, parent, f"state: update encrypted SQLite DB [{stamp}]")
+                repo, enc, None, f"state: update encrypted SQLite DB [{stamp}]")
             log(f"Encrypted state DB ({size} bytes, compressed from "
                 f"{db_path.stat().st_size} bytes) → {commit[:12]}")
 
+        # The compare-and-swap is now the lease instead of the fast-forward
+        # check: the push lands only if the branch is still at the tip this
+        # attempt fetched (or still absent). A sibling's push in between moves
+        # the tip, the lease fails, and we go round again and merge — exactly
+        # the old guarantee. It is never an unconditional force.
+        lease = f"--force-with-lease=refs/heads/{STATE_BRANCH}:{parent or ''}"
         rc, output = git(
-            repo, "push", "origin", f"{commit}:refs/heads/{STATE_BRANCH}", check=False)
+            repo, "push", lease, "origin", f"{commit}:refs/heads/{STATE_BRANCH}", check=False)
         if rc == 0:
             write_baseline(baseline_path, state_blob_sha(repo, commit))
             log(f"Pushed to '{STATE_BRANCH}' (attempt {attempt}): {commit[:12]}")
@@ -542,7 +554,7 @@ def push(
             break
         log(f"Push rejected (attempt {attempt}) — the branch moved again: {_why(output)}")
 
-    # Deliberately not a force push. The run's writes are still in its local
+    # Deliberately not an unconditional force push. The run's writes are still in its local
     # file and are lost either way, but a loud failure is what tells anyone that
     # they are — the silence is what made 2026-08-11 permanent.
     log(f"::error::State DB push failed (up to {attempts} attempts). This run's rows "

@@ -137,6 +137,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--since", required=True, help="ISO instant; bounces at/after it.")
     parser.add_argument("--commit", action="store_true")
     parser.add_argument("--report", default="", help="Write an id-only JSON report here.")
+    parser.add_argument("--reset-timers-before", default="",
+                        help="ISO instant. Also cancel every active speed-to-lead timer armed "
+                             "before it: after an outage in which runs could not save state, "
+                             "the stored clocks are stale and would fire the moment the "
+                             "5-minute check is switched back on.")
     args = parser.parse_args(argv)
 
     since = dt.datetime.fromisoformat(args.since)
@@ -183,6 +188,24 @@ def main(argv: Optional[List[str]] = None) -> int:
             failed += 1
             _p(f"    FAILED: {type(exc).__name__}")
 
+    stale_timers: List[int] = []
+    if args.reset_timers_before:
+        from fub_automation.main import parse_dt
+        cutoff = dt.datetime.fromisoformat(args.reset_timers_before)
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=UTC)
+        for timer in db.active_new_lead_timers():
+            armed = parse_dt(timer.get("created_at") or "")
+            if armed is not None and armed < cutoff:
+                stale_timers.append(int(timer["person_id"]))
+        stale_timers = sorted(set(stale_timers))
+        _p(f"  {len(stale_timers)} active timer(s) armed before {cutoff.isoformat()}")
+        if args.commit:
+            for person_id in stale_timers:
+                db.cancel_timer(person_id)
+                db.log("new_lead_timer", "canceled_outage_reset", person_id,
+                       {"armed_before": cutoff.isoformat()})
+
     by_agent: Dict[str, int] = {}
     by_why: Dict[str, int] = {}
     for plan in plans:
@@ -194,6 +217,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "mode": mode, "since": since.isoformat(), "ran_at": now.isoformat(),
         "bounced_leads": len(plans), "to_restore_by_agent": by_agent,
         "by_reason": by_why, "restored": restored, "failed": failed,
+        "stale_timers": len(stale_timers), "stale_timers_cancelled": bool(args.commit and stale_timers),
         "leads": [{"person_id": p["person_id"], "decision": p["decision"], "why": p["why"],
                    "target_user_id": p["target"], "done": bool(p.get("done"))} for p in plans],
     }

@@ -201,30 +201,25 @@ def test_an_old_code_sibling_pushing_uncompressed_mid_run_is_merged_not_lost(job
 # ── recovery ─────────────────────────────────────────────────────────────────
 
 
-def test_every_earlier_state_commit_stays_a_readable_backup(job, legacy_seeded, origin, tmp_path):
-    """Nothing is rewritten: each commit on the branch, old form or new, decrypts
-    to a DB with the rows it held — so any of them can be restored from."""
+def test_the_tip_replaces_a_legacy_commit_and_keeps_its_rows(job, legacy_seeded, origin, tmp_path):
+    """The branch keeps only its tip (2026-12-10: chained history hit GitHub's
+    100 GB quota). The tip that replaces an old-form commit is in the new form
+    and still holds every row the old one did."""
     for n in (2, 3):
         writer = job(f"writer-{n}")
         assert writer.pull() == 0
         writer.write_send(n * 100)
         assert writer.push() == 0
 
-    commits = _git(origin, "rev-list", "--reverse", "refs/heads/state").splitlines()
-    assert len(commits) == 3
-    seen = []
-    for i, commit in enumerate(commits):
-        blob = subprocess.run(["git", "cat-file", "blob", f"{commit}:{state_sync.BLOB_PATH}"],
-                              cwd=str(origin), capture_output=True, check=True).stdout
-        enc, out = tmp_path / f"c{i}.enc", tmp_path / f"c{i}.sqlite3"
-        enc.write_bytes(blob)
-        state_sync.decrypt(enc, out)
-        seen.append(people_in_audit(out))
-    assert seen == [{1}, {1, 200}, {1, 200, 300}]
-    forms = [plaintext_of(subprocess.run(
-        ["git", "cat-file", "blob", f"{c}:{state_sync.BLOB_PATH}"],
-        cwd=str(origin), capture_output=True, check=True).stdout)[:2] for c in commits]
-    assert forms[0] == state_sync.SQLITE_HEADER[:2] and forms[1:] == [state_sync.GZIP_HEADER] * 2
+    commits = _git(origin, "rev-list", "refs/heads/state").splitlines()
+    assert len(commits) == 1
+    blob = subprocess.run(["git", "cat-file", "blob", f"{commits[0]}:{state_sync.BLOB_PATH}"],
+                          cwd=str(origin), capture_output=True, check=True).stdout
+    enc, out = tmp_path / "tip.enc", tmp_path / "tip.sqlite3"
+    enc.write_bytes(blob)
+    state_sync.decrypt(enc, out)
+    assert people_in_audit(out) == {1, 200, 300}
+    assert plaintext_of(blob)[:2] == state_sync.GZIP_HEADER
 
 
 def test_an_unreadable_payload_is_refused_and_never_replaces_the_db(job, legacy_seeded, tmp_path, capsys):
