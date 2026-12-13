@@ -1,0 +1,81 @@
+# FUB wins: once a day, read Follow Up Boss deals (GET only, nothing in FUB
+# changes) so new contracts and closings can become company-page win posts,
+# each brought to Peter for his yes before anything is posted.
+#
+# This repo is public, so the log prints counts only. Full deal rows are
+# encrypted to FUB_WINS_PUBLIC_KEY (RSA-OAEP wrapped AES key) and uploaded as
+# a short-lived artifact; only the private key's holder can read them.
+name: FUB wins
+
+on:
+  schedule:
+    - cron: "30 13 * * *"   # 7:30 AM CT (CST)
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Look-back window in days"
+        required: false
+        default: "45"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/fub-wins.yml"
+      - "pond-nurture-bot/fub_wins/**"
+
+concurrency:
+  group: fub-wins
+  cancel-in-progress: false
+
+env:
+  PYTHONUNBUFFERED: "1"
+  FUB_API_KEY: ${{ secrets.FUB_API_KEY }}
+  FUB_SYSTEM_NAME: ${{ secrets.FUB_SYSTEM_NAME }}
+  FUB_SYSTEM_KEY: ${{ secrets.FUB_SYSTEM_KEY }}
+  FUB_WINS_PUBLIC_KEY: |
+    -----BEGIN PUBLIC KEY-----
+    MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAtpNXQT2csGyB6EPmifkV
+    ESR+GyPEBv88RV/Kgd2tS+MoRYGRCGEoZBVfABLhca/friLZ7FwqI2ddcnZAOpNI
+    f1jYmM2VPpxtYiXuS83DMtqbI6x3VTgufLj2/IVRLJWg6Wtkg5dXiXFgj88xOl6M
+    bC6P/KRi1ENTyVFrt62xESKawBQzDtMVFkGvAvD6MjW6EraFqORiN5RRlszlVmDK
+    nH670pqLawm1VOqn07AqW0EORJImkih2eT+FLPZXwcF4F5jJ+ggSvRcHvZVbcxrv
+    yA6pyuGFf5w0/6meKub+HTq1sNqoSj2zLH6zNcw1cR04ff7ToWoGqkySTIv9Q0Hf
+    kvV6E/yvLAleftGC2AuQU9Kw6hHMCm3/HnRmkeoIfGts9YQKia2a/M9lXcU+skVT
+    y4SEvax8PR37I79wzo2PAJi75s8p0PMam0RG33tKXdEVKkPIrWOJhSKpxwExGj4s
+    yYLWaBXHGxyvB9nfaB43RuJqW5DUJITWs9VJiqB3nga6SPj7tE3f5QTPXlPA2a97
+    Rb6DRREwVwcdEE32GBoS96qjmNuYzEqcwDq7ZpbVDsXEWpzFAgKH2EJxgPFb0eRV
+    D7x0unSuIWwDofVcw41Lzrs+BZTKB0h+FPrL3/OukURVsO/RhimiCmj08NK2zcxE
+    FC4EvOA9W+wfW/RgSbq2Wn8CAwEAAQ==
+    -----END PUBLIC KEY-----
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests==2.32.3
+      - name: Pull deals (GET only)
+        env:
+          WINS_LOOKBACK_DAYS: ${{ inputs.days || '45' }}
+          WINS_OUT: ${{ runner.temp }}/wins.json
+        run: python3 pond-nurture-bot/fub_wins/pull_deals.py
+      - name: Encrypt
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir -p out
+          printf '%s' "$FUB_WINS_PUBLIC_KEY" > pub.pem
+          openssl rand -hex 32 > k.txt
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass file:k.txt -in wins.json -out out/wins.json.enc
+          openssl pkeyutl -encrypt -pubin -inkey pub.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in k.txt -out out/key.bin
+          shred -u wins.json k.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fub-wins
+          path: ${{ runner.temp }}/out/
+          retention-days: 7
