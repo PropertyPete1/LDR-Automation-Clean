@@ -116,7 +116,11 @@ sms_opt_out_tags: []
 # Phase 3 — Closed/Past Client/Sphere quarterly check-in drip
 # Approved by Peter on 2026-06-12. Email-only. Signed 'Truly, Peter'.
 # Includes hyper-local neighborhood spots (restaurants, bars, cafes, parks) near the closed property address.
-phase3_closed_drip_enabled: true  # also gates the Phase 3b congrats email, so it stays on
+# HOLD 2026-12-17 (Steven, approved by Peter): Phase 3 stays off until it is revised and
+# Steven and Peter review the changes. Steven found homeowner check-ins logged
+# "Property: N/A" going to leads who never bought with us. This also stops the
+# Phase 3b congrats email. Was: true
+phase3_closed_drip_enabled: false
 phase3_cadence_days: 90
 phase3_max_emails_per_run: 20  # NOTE: 0 here means NO cap, not "off" — never use it to pause
 # PAUSED 2026-11-09 (quarterly check-ins only). The send clocks for check-ins
@@ -169,6 +173,8 @@ email_address_update_scan_enabled: true
 # Restore only when the lost seller_nurture_drip / seller_send_claims rows are
 # rebuilt (or Peter accepts one more repeat per affected lead) AND a daily run's
 # state push is confirmed saved on the new storage.
+# HOLD 2026-12-17 (Steven, approved by Peter): stays at 0 until the Seller-Finder
+# buyer/seller mismatch and the seller email claims are fixed and reviewed.
 seller_daily_cap_ramp: [0]
 # After email #5 (day 30), long-tail cadence in days (21 = every 3 weeks).
 # Long-tail emails rotate angles market_update -> equity_teaser -> case_study
